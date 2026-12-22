@@ -5,7 +5,7 @@ import type { RawPoi } from '../../types';
 import { PoiIndex } from '../poiIndex';
 import { triangulateLandmarks } from '../triangulate';
 import { parseLandmarksPhrase } from '../voiceParser';
-import { buildOfflineRoute, formatOsrmStepInstruction } from '../routing';
+import { buildOfflineRoute, decodePolyline6, formatOsrmStepInstruction } from '../routing';
 import { bearingDegrees, bearingToUkrainian, computeRouteHeading, haversineMeters } from '../geo';
 import { getPoiDisplayTier } from '../poiMapLayer';
 import { describeRoutes, extractNotablePois, simplifyRoadName } from '../routeSummary';
@@ -204,10 +204,33 @@ describe('геометрія та маршрути', () => {
       { name: 'Старт', lat: 50.51, lon: 30.6 },
       { name: 'Фініш', lat: 50.45, lon: 30.52 },
       'driving',
-      [{ name: 'Північний міст', lat: 50.4907, lon: 30.5356 }],
+      [{ name: 'Північний міст', lat: 50.49069, lon: 30.53589 }],
     );
     expect(offlineVia.geometry.coordinates).toHaveLength(3);
     expect(offlineVia.summary).toContain('Північний міст');
+
+    // перевірка декодування polyline6 valhalla на двох реальних точках києва
+    const encodeVal = (v: number) => {
+      let n = Math.round(v * 1e6) << 1;
+      if (v < 0) n = ~n;
+      let out = '';
+      while (n >= 0x20) {
+        out += String.fromCharCode((0x20 | (n & 0x1f)) + 63);
+        n >>= 5;
+      }
+      return out + String.fromCharCode(n + 63);
+    };
+    const sampleShape =
+      encodeVal(50.4501) +
+      encodeVal(30.5234) +
+      encodeVal(50.49069 - 50.4501) +
+      encodeVal(30.53589 - 30.5234);
+    const decoded = decodePolyline6(sampleShape);
+    expect(decoded).toHaveLength(2);
+    expect(decoded[0][0]).toBeCloseTo(30.5234, 4);
+    expect(decoded[0][1]).toBeCloseTo(50.4501, 4);
+    expect(decoded[1][0]).toBeCloseTo(30.53589, 4);
+    expect(decoded[1][1]).toBeCloseTo(50.49069, 4);
   });
 });
 

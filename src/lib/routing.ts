@@ -1,7 +1,42 @@
 import type { MapPoint, RouteResult, RouteStep, TravelMode } from '../types';
 import { bearingDegrees, bearingToUkrainian, haversineMeters } from './geo';
-import { KYIV_BRIDGES } from './kyivBridges';
 import { describeRoutes, type NotablePoi } from './routeSummary';
+
+const VALHALLA_URL = 'https://valhalla1.openstreetmap.de/route';
+
+// резервні сервери osrm на випадок недоступності valhalla
+const OSRM_BASES: Record<TravelMode, string[]> = {
+  driving: [
+    'https://routing.openstreetmap.de/routed-car/route/v1/driving',
+    'https://router.project-osrm.org/route/v1/driving',
+  ],
+  foot: ['https://routing.openstreetmap.de/routed-foot/route/v1/foot'],
+};
+
+interface ValhallaManeuver {
+  type: number;
+  instruction: string;
+  street_names?: string[];
+  length: number;
+  time: number;
+  begin_shape_index: number;
+}
+
+interface ValhallaTrip {
+  summary: {
+    length: number;
+    time: number;
+  };
+  legs: Array<{
+    shape: string;
+    maneuvers: ValhallaManeuver[];
+  }>;
+}
+
+interface ValhallaResponse {
+  trip?: ValhallaTrip;
+  alternates?: Array<{ trip: ValhallaTrip }>;
+}
 
 interface OsrmManeuver {
   type: string;
@@ -36,27 +71,60 @@ interface OsrmResponse {
   routes?: OsrmRawRoute[];
 }
 
-// сервери osrm з окремою підтримкою авто та піших маршрутів
-const OSRM_BASES: Record<TravelMode, string[]> = {
-  driving: [
-    'https://routing.openstreetmap.de/routed-car/route/v1/driving',
-    'https://router.project-osrm.org/route/v1/driving',
-  ],
-  foot: ['https://routing.openstreetmap.de/routed-foot/route/v1/foot'],
-};
+// декодуємо закодовану геометрію valhalla polyline6 у geojson координати [lon, lat]
+export function decodePolyline6(encoded: string): [number, number][] {
+  const coords: [number, number][] = [];
+  let index = 0;
+  let lat = 0;
+  let lon = 0;
 
-// наближена довгота русла дніпра в межах києва для визначення берегів
-function dniproLonAtLat(lat: number): number {
-  return 30.562 + (50.45 - lat) * 0.55;
+  while (index < encoded.length) {
+    let shift = 0;
+    let result = 0;
+    let byte: number;
+    do {
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20);
+    lat += result & 1 ? ~(result >> 1) : result >> 1;
+
+    shift = 0;
+    result = 0;
+    do {
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20);
+    lon += result & 1 ? ~(result >> 1) : result >> 1;
+
+    coords.push([lon / 1e6, lat / 1e6]);
+  }
+
+  return coords;
 }
 
-function isOppositeDniproBanks(from: MapPoint, to: MapPoint): boolean {
-  const fromLeft = from.lon > dniproLonAtLat(from.lat);
-  const toLeft = to.lon > dniproLonAtLat(to.lat);
-  return fromLeft !== toLeft;
+// перетворюємо числовий код маневру valhalla на тип і модифікатор іконки
+function mapValhallaManeuver(code: number): { type: string; modifier?: string } {
+  if (code === 1 || code === 2 || code === 3) return { type: 'depart' };
+  if (code === 4 || code === 5 || code === 6) return { type: 'arrive' };
+  if (code === 9 || code === 18 || code === 20 || code === 23) {
+    return { type: 'turn', modifier: 'slight right' };
+  }
+  if (code === 10) return { type: 'turn', modifier: 'right' };
+  if (code === 11) return { type: 'turn', modifier: 'sharp right' };
+  if (code === 12 || code === 13) return { type: 'turn', modifier: 'uturn' };
+  if (code === 14) return { type: 'turn', modifier: 'sharp left' };
+  if (code === 15) return { type: 'turn', modifier: 'left' };
+  if (code === 16 || code === 19 || code === 21 || code === 24) {
+    return { type: 'turn', modifier: 'slight left' };
+  }
+  if (code === 26 || code === 27) return { type: 'roundabout' };
+  if (code === 25) return { type: 'merge' };
+  return { type: 'continue', modifier: 'straight' };
 }
 
-// перекладаємо напрямок початку руху за азимутом
+// перекладаємо напрямок початку руху за азимутом (для фолбеку osrm)
 function bearingDirectionText(deg?: number): string {
   if (typeof deg !== 'number') return '';
   const dirs = [
@@ -84,24 +152,16 @@ export function formatOsrmStepInstruction(step: OsrmStep, mode: TravelMode): str
     const dir = bearingDirectionText(bearingAfter);
     return `Почніть рух${dir ? ` ${dir}` : ''}${onStreet}`;
   }
-
-  if (type === 'arrive') {
-    return 'Ви прибули до пункту призначення';
-  }
-
+  if (type === 'arrive') return 'Ви прибули до пункту призначення';
   if (type === 'roundabout' || type === 'rotary') {
     const exitPart = exit ? ` — з'їзд №${exit}` : '';
     return `На кільці${exitPart}${ontoStreet}`;
   }
-
   if (type === 'new name' || type === 'continue') {
     if (modifier === 'uturn') return `Розверніться${ontoStreet}`;
     return `Продовжуйте прямо${onStreet}`;
   }
-
-  if (type === 'merge') {
-    return `Виїдьте на смугу${ontoStreet}`;
-  }
+  if (type === 'merge') return `Виїдьте на смугу${ontoStreet}`;
 
   switch (modifier) {
     case 'left':
@@ -123,7 +183,159 @@ export function formatOsrmStepInstruction(step: OsrmStep, mode: TravelMode): str
   }
 }
 
-// конвертуємо сиру відповідь osrm у RouteResult (з підтримкою проміжних точок)
+// парсимо маршрут valhalla (включно з коректним зшиванням усіх сегментів і кроків)
+function parseValhallaTrip(
+  trip: ValhallaTrip,
+  id: string,
+  mode: TravelMode,
+  deg: number,
+): RouteResult {
+  const allCoords: [number, number][] = [];
+  const steps: RouteStep[] = [];
+  let stepIdx = 0;
+
+  trip.legs.forEach((leg, legIdx) => {
+    const legCoords = decodePolyline6(leg.shape);
+    const baseOffset = allCoords.length;
+
+    if (legIdx > 0 && legCoords.length > 0) {
+      allCoords.push(...legCoords.slice(1));
+    } else {
+      allCoords.push(...legCoords);
+    }
+
+    for (const m of leg.maneuvers) {
+      const mapped = mapValhallaManeuver(m.type);
+      const coordIndex = Math.min(
+        Math.max(0, baseOffset + m.begin_shape_index - (legIdx > 0 ? 1 : 0)),
+        Math.max(0, allCoords.length - 1),
+      );
+      const location: [number, number] = allCoords[coordIndex] ?? [30.5234, 50.4501];
+
+      // беремо першу непорожню не-технічну назву вулиці з масиву
+      const street =
+        (m.street_names ?? []).find((s) => !/^(?:[EMHРНТМP]\s*-?\s*\d{1,3})$/i.test(s.trim())) ||
+        m.street_names?.[0] ||
+        '';
+
+      steps.push({
+        id: `${id}-step-${stepIdx++}`,
+        instruction: m.instruction.replace(/\.$/, ''),
+        street,
+        distanceMeters: Math.round(m.length * 1000),
+        durationSeconds: Math.round(m.time),
+        maneuverType: mapped.type,
+        modifier: mapped.modifier,
+        location,
+      });
+    }
+  });
+
+  return {
+    id,
+    mode,
+    isOfflineFallback: false,
+    distanceMeters: Math.round(trip.summary.length * 1000),
+    durationSeconds: Math.round(trip.summary.time),
+    bearingDegrees: deg,
+    cardinalDirection: bearingToUkrainian(deg),
+    summary: '',
+    geometry: {
+      type: 'LineString',
+      coordinates: allCoords,
+    },
+    steps,
+  };
+}
+
+// запит маршруту через valhalla з м'яким снаппінгом на розділених дорогах і мостах
+async function queryValhalla(
+  from: MapPoint,
+  to: MapPoint,
+  mode: TravelMode,
+  waypoints: MapPoint[],
+  strictRoadClass: boolean,
+  signal?: AbortSignal,
+): Promise<ValhallaTrip[] | null> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 9000);
+  const onAbort = () => controller.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  const isDriving = mode === 'driving';
+
+  // для проміжних точок авто використовуємо type=through + radius, щоб не робити розворотів на мостах/парковках
+  const locations = [
+    {
+      lat: from.lat,
+      lon: from.lon,
+      type: 'break',
+      radius: isDriving ? 55 : 30,
+      preferred_side: 'either',
+    },
+    ...waypoints.map((wp) => ({
+      lat: wp.lat,
+      lon: wp.lon,
+      type: 'through',
+      radius: isDriving ? 130 : 60,
+      preferred_side: 'either',
+      ...(isDriving && strictRoadClass
+        ? { search_filter: { min_road_class: 'residential' } }
+        : {}),
+    })),
+    {
+      lat: to.lat,
+      lon: to.lon,
+      type: 'break',
+      radius: isDriving ? 55 : 30,
+      preferred_side: 'either',
+    },
+  ];
+
+  // профіль taxi коректно проходить північний міст (де в osm стоїть psv=yes), водночас поважає access=no
+  const costing = isDriving ? 'taxi' : 'pedestrian';
+
+  const body = {
+    locations,
+    costing,
+    directions_options: {
+      units: 'kilometers',
+      language: 'uk-UA',
+    },
+    alternates: waypoints.length === 0 ? 2 : 0,
+  };
+
+  try {
+    const response = await fetch(VALHALLA_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+
+    const data = (await response.json()) as ValhallaResponse;
+    if (!data.trip) return null;
+
+    const trips: ValhallaTrip[] = [data.trip];
+    if (Array.isArray(data.alternates)) {
+      for (const alt of data.alternates) {
+        if (alt?.trip) trips.push(alt.trip);
+      }
+    }
+    return trips;
+  } catch {
+    if (signal?.aborted) {
+      throw new DOMException('aborted', 'AbortError');
+    }
+    return null;
+  } finally {
+    clearTimeout(timeoutId);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+// парсинг резервної відповіді osrm
 function parseOsrmRoute(
   raw: OsrmRawRoute,
   id: string,
@@ -141,9 +353,7 @@ function parseOsrmRoute(
 
     for (const s of leg.steps) {
       if (!isFirstLeg && s.maneuver.type === 'depart') continue;
-
       if (!isLastLeg && s.maneuver.type === 'arrive') {
-        // для явно заданої користувачем проміжної точки додаємо зрозумілу позначку у кроках
         if (waypointAtLegEnd) {
           steps.push({
             id: `${id}-step-${stepCounter++}`,
@@ -157,10 +367,7 @@ function parseOsrmRoute(
         }
         continue;
       }
-
-      if (s.distance < 5 && s.maneuver.type !== 'arrive' && stepCounter > 0) {
-        continue;
-      }
+      if (s.distance < 5 && s.maneuver.type !== 'arrive' && stepCounter > 0) continue;
 
       steps.push({
         id: `${id}-step-${stepCounter++}`,
@@ -195,121 +402,47 @@ function parseOsrmRoute(
   };
 }
 
-// перевіряємо, чи проходить лінія маршруту поруч із заданою точкою
-function routePassesNear(
-  coords: [number, number][],
-  lat: number,
-  lon: number,
-  thresholdMeters: number,
-): boolean {
-  const stride = Math.max(1, Math.floor(coords.length / 80));
-  for (let i = 0; i < coords.length; i += stride) {
-    if (haversineMeters(coords[i][1], coords[i][0], lat, lon) <= thresholdMeters) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// оцінюємо, чи суттєво відрізняється геометрія нового маршруту від уже наявних
-function isDistinctRoute(candidate: RouteResult, existing: RouteResult[]): boolean {
-  const coords = candidate.geometry.coordinates;
-  if (coords.length < 4) return false;
-
-  const sampleCount = 24;
-  const stride = Math.max(1, Math.floor(coords.length / sampleCount));
-  const samples: [number, number][] = [];
-  for (let i = stride; i < coords.length - stride; i += stride) {
-    samples.push(coords[i]);
-  }
-  if (samples.length === 0) return false;
-
-  for (const other of existing) {
-    let diffPoints = 0;
-    for (const [lon, lat] of samples) {
-      if (!routePassesNear(other.geometry.coordinates, lat, lon, 170)) {
-        diffPoints += 1;
-      }
-    }
-    if (diffPoints / samples.length < 0.22) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
-// один запит до osrm із таймаутом
-async function queryOsrmOnce(
-  base: string,
-  coordsPath: string,
-  alternatives: number,
-  signal?: AbortSignal,
-): Promise<OsrmRawRoute[] | null> {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 7500);
-  const onAbort = () => controller.abort();
-  signal?.addEventListener('abort', onAbort, { once: true });
-
-  try {
-    const altParam = alternatives > 1 ? `&alternatives=${alternatives}` : '';
-    const url = `${base}/${coordsPath}?overview=full&geometries=geojson&steps=true${altParam}`;
-    const response = await fetch(url, { signal: controller.signal });
-    if (!response.ok) return null;
-
-    const data = (await response.json()) as OsrmResponse;
-    if (data.code !== 'Ok' || !data.routes || data.routes.length === 0) return null;
-    return data.routes;
-  } catch {
-    if (signal?.aborted) {
-      throw new DOMException('aborted', 'AbortError');
-    }
-    return null;
-  } finally {
-    clearTimeout(timeoutId);
-    signal?.removeEventListener('abort', onAbort);
-  }
-}
-
-// будуємо проміжні via-точки для пошуку альтернатив, коли користувач не задав власних
-function buildAlternativeViaPoints(
+// резервний запит до osrm на випадок, якщо valhalla недоступний
+async function queryOsrmFallback(
   from: MapPoint,
   to: MapPoint,
-  primary: RouteResult,
   mode: TravelMode,
-): Array<{ lat: number; lon: number }> {
-  const directDist = haversineMeters(from.lat, from.lon, to.lat, to.lon);
-  if (directDist < 1200) return [];
+  waypoints: MapPoint[],
+  deg: number,
+  signal?: AbortSignal,
+): Promise<RouteResult[] | null> {
+  const chain = [from, ...waypoints, to];
+  const coordsPath = chain.map((p) => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
+  const altParam = waypoints.length === 0 ? '&alternatives=3' : '';
 
-  const midLat = (from.lat + to.lat) / 2;
-  const midLon = (from.lon + to.lon) / 2;
+  for (const base of OSRM_BASES[mode]) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 7500);
+    const onAbort = () => controller.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
 
-  // якщо поїздка авто між різними берегами дніпра — пробуємо найближчі інші мости
-  if (mode === 'driving' && isOppositeDniproBanks(from, to)) {
-    const unusedBridges = KYIV_BRIDGES.filter(
-      (b) => !routePassesNear(primary.geometry.coordinates, b.lat, b.lon, 450),
-    )
-      .map((b) => ({
-        ...b,
-        distToMid: haversineMeters(midLat, midLon, b.lat, b.lon),
-      }))
-      .sort((a, b) => a.distToMid - b.distToMid);
+    try {
+      const url = `${base}/${coordsPath}?overview=full&geometries=geojson&steps=true${altParam}`;
+      const response = await fetch(url, { signal: controller.signal });
+      if (!response.ok) continue;
 
-    return unusedBridges.slice(0, 2).map((b) => ({ lat: b.lat, lon: b.lon }));
+      const data = (await response.json()) as OsrmResponse;
+      if (data.code !== 'Ok' || !data.routes?.length) continue;
+
+      return data.routes.map((raw, i) =>
+        parseOsrmRoute(raw, `osrm-${i}`, mode, deg, waypoints),
+      );
+    } catch {
+      if (signal?.aborted) {
+        throw new DOMException('aborted', 'AbortError');
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      signal?.removeEventListener('abort', onAbort);
+    }
   }
 
-  // для поїздок на одному березі — дві симетричні точки ліворуч і праворуч від прямої
-  const dLat = to.lat - from.lat;
-  const dLon = to.lon - from.lon;
-  const scale = Math.min(0.24, Math.max(0.14, 1800 / directDist));
-  const cosLat = Math.cos(midLat * (Math.PI / 180));
-  const perpLat = -dLon * cosLat * scale;
-  const perpLon = (dLat / cosLat) * scale;
-
-  return [
-    { lat: midLat + perpLat, lon: midLon + perpLon },
-    { lat: midLat - perpLat, lon: midLon - perpLon },
-  ];
+  return null;
 }
 
 // формуємо офлайн-фолбек у вигляді ламаної прямої (включно з проміжними точками)
@@ -350,7 +483,7 @@ export function buildOfflineRoute(
   };
 }
 
-// побудова маршруту (або 1-3 альтернатив) із підтримкою заданих проміжних точок
+// побудова маршруту (valhalla -> osrm -> офлайн-пряма) із простими українськими описами
 export async function fetchRoutes(
   from: MapPoint,
   to: MapPoint,
@@ -363,76 +496,26 @@ export async function fetchRoutes(
     return [buildOfflineRoute(from, to, mode, waypoints)];
   }
 
-  const chain = [from, ...waypoints, to];
-  const coordsPath = chain
-    .map((p) => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`)
-    .join(';');
   const firstTarget = waypoints[0] ?? to;
   const deg = Math.round(bearingDegrees(from.lat, from.lon, firstTarget.lat, firstTarget.lon));
 
-  let workingBase: string | null = null;
-  let initialRaw: OsrmRawRoute[] | null = null;
-  const requestAlternatives = waypoints.length === 0 ? 3 : 1;
-
-  for (const base of OSRM_BASES[mode]) {
-    const res = await queryOsrmOnce(base, coordsPath, requestAlternatives, signal);
-    if (res && res.length > 0) {
-      workingBase = base;
-      initialRaw = res;
-      break;
-    }
+  // 1. основний рушій — valhalla (точний снаппінг на мостах/розділених дорогах і живі альтернативи)
+  let trips = await queryValhalla(from, to, mode, waypoints, true, signal);
+  if (!trips && waypoints.length > 0 && mode === 'driving') {
+    // м'яка повторна спроба без обмеження класу дороги (наприклад, для лісових чи дачних доріг)
+    trips = await queryValhalla(from, to, mode, waypoints, false, signal);
   }
 
-  if (!workingBase || !initialRaw) {
+  let parsedRoutes: RouteResult[] | null = null;
+  if (trips && trips.length > 0) {
+    parsedRoutes = trips.map((trip, idx) => parseValhallaTrip(trip, `val-${idx}`, mode, deg));
+  } else {
+    // 2. резервний рушій — osrm
+    parsedRoutes = await queryOsrmFallback(from, to, mode, waypoints, deg, signal);
+  }
+
+  if (!parsedRoutes || parsedRoutes.length === 0) {
     return [buildOfflineRoute(from, to, mode, waypoints)];
-  }
-
-  const parsedRoutes: RouteResult[] = initialRaw.map((raw, i) =>
-    parseOsrmRoute(raw, `route-${i}`, mode, deg, waypoints),
-  );
-
-  // коли є задані користувачем проміжні точки — чітко описуємо маршрут через них
-  if (waypoints.length > 0) {
-    const waypointLabel = waypoints.map((w) => w.name).slice(0, 3).join(' і ');
-    return parsedRoutes.map((route) => ({
-      ...route,
-      summary: `Через ${waypointLabel}`,
-    }));
-  }
-
-  // коли проміжних точок немає і osrm повернув менше 2 варіантів — шукаємо реальні альтернативи
-  if (parsedRoutes.length < 2) {
-    const startCoord = `${from.lon.toFixed(6)},${from.lat.toFixed(6)}`;
-    const endCoord = `${to.lon.toFixed(6)},${to.lat.toFixed(6)}`;
-    const viaPoints = buildAlternativeViaPoints(from, to, parsedRoutes[0], mode);
-
-    if (viaPoints.length > 0) {
-      const altResponses = await Promise.all(
-        viaPoints.map((via) =>
-          queryOsrmOnce(
-            workingBase,
-            `${startCoord};${via.lon.toFixed(6)},${via.lat.toFixed(6)};${endCoord}`,
-            1,
-            signal,
-          ).catch(() => null),
-        ),
-      );
-
-      const bestDuration = parsedRoutes[0].durationSeconds ?? Infinity;
-      const bestDistance = parsedRoutes[0].distanceMeters;
-
-      altResponses.forEach((rawList, idx) => {
-        const raw = rawList?.[0];
-        if (!raw) return;
-        if (raw.duration > bestDuration * 1.55 || raw.distance > bestDistance * 1.55) {
-          return;
-        }
-        const candidate = parseOsrmRoute(raw, `route-alt-${idx}`, mode, deg);
-        if (isDistinctRoute(candidate, parsedRoutes)) {
-          parsedRoutes.push(candidate);
-        }
-      });
-    }
   }
 
   parsedRoutes.sort(
@@ -442,5 +525,15 @@ export async function fetchRoutes(
   );
 
   const topRoutes = parsedRoutes.slice(0, 3);
+
+  // коли користувач явно вказав проміжні точки — чітко показуємо їх в описі маршруту
+  if (waypoints.length > 0) {
+    const waypointLabel = waypoints.map((w) => w.name).slice(0, 3).join(' і ');
+    return topRoutes.map((route) => ({
+      ...route,
+      summary: `Через ${waypointLabel}`,
+    }));
+  }
+
   return describeRoutes(topRoutes, notablePois);
 }

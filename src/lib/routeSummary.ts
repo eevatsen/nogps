@@ -52,6 +52,9 @@ export function simplifyRoadName(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
 
+  // пропускаємо технічні індекси міжнародних/державних трас типу e 40 або м-01
+  if (/^(?:[EMHРНТМP]\s*-?\s*\d{1,3})$/i.test(trimmed)) return '';
+
   if (/північний\s+міст|московський\s+міст/i.test(trimmed)) return 'Північний міст';
   if (/подільськ.*мост/i.test(trimmed)) return 'Подільський міст';
   if (/дарницьк.*міст/i.test(trimmed)) return 'Дарницький міст';
@@ -62,6 +65,7 @@ export function simplifyRoadName(raw: string): string {
   if (/русан.*міст/i.test(trimmed)) return 'Русанівський міст';
 
   return trimmed
+    .replace(/^набережно-рибальська\s+дорога/i, 'Набережно-Рибальська')
     .replace(/^вулиця\s+/i, 'вул. ')
     .replace(/\s+вулиця$/i, '')
     .replace(/^проспект\s+/i, 'просп. ')
@@ -155,6 +159,33 @@ function sampleRouteMiddle(coords: [number, number][], stepMeters = 280): [numbe
   return samples;
 }
 
+// наближена відстань у метрах від точки до відрізка лінії маршруту
+function pointToSegmentMeters(
+  pLat: number,
+  pLon: number,
+  aLat: number,
+  aLon: number,
+  bLat: number,
+  bLon: number,
+): number {
+  const cosLat = Math.cos(pLat * (Math.PI / 180));
+  const mPerDegLat = 111320;
+  const mPerDegLon = 111320 * cosLat;
+
+  const ax = (aLon - pLon) * mPerDegLon;
+  const ay = (aLat - pLat) * mPerDegLat;
+  const bx = (bLon - pLon) * mPerDegLon;
+  const by = (bLat - pLat) * mPerDegLat;
+
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return Math.hypot(ax, ay);
+
+  const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq));
+  return Math.hypot(ax + t * dx, ay + t * dy);
+}
+
 // збираємо кандидатів-якорів (мости, головні дороги та помітні заклади) для одного маршруту
 function collectAnchorsForRoute(route: RouteResult, notablePois: NotablePoi[]): AnchorCandidate[] {
   const anchors = new Map<string, AnchorCandidate>();
@@ -165,6 +196,41 @@ function collectAnchorsForRoute(route: RouteResult, notablePois: NotablePoi[]): 
       anchors.set(candidate.key, candidate);
     }
   };
+
+  // визначаємо київські мости за точною відстанню до кожного відрізка маршруту
+  const coords = route.geometry.coordinates;
+  if (coords.length >= 2) {
+    const bridgeChecks: Array<{ name: string; lat: number; lon: number }> = [
+      { name: 'Північний міст', lat: 50.49069, lon: 30.53589 },
+      { name: 'Подільський міст', lat: 50.47275, lon: 30.53515 },
+      { name: 'Гаванський міст', lat: 50.46928, lon: 30.52731 },
+      { name: 'Міст Метро', lat: 50.44265, lon: 30.56443 },
+      { name: 'Міст Патона', lat: 50.42727, lon: 30.58204 },
+      { name: 'Дарницький міст', lat: 50.41522, lon: 30.58406 },
+      { name: 'Південний міст', lat: 50.39751, lon: 30.57242 },
+    ];
+    for (const b of bridgeChecks) {
+      for (let i = 1; i < coords.length; i += 1) {
+        const d = pointToSegmentMeters(
+          b.lat,
+          b.lon,
+          coords[i - 1][1],
+          coords[i - 1][0],
+          coords[i][1],
+          coords[i][0],
+        );
+        if (d <= 120) {
+          put({
+            label: b.name,
+            key: b.name.toLowerCase(),
+            priority: 18,
+            kind: 'bridge',
+          });
+          break;
+        }
+      }
+    }
+  }
 
   // аналізуємо дороги та мости з кроків маршруту
   const roadDistances = new Map<string, number>();
@@ -205,6 +271,8 @@ function collectAnchorsForRoute(route: RouteResult, notablePois: NotablePoi[]): 
 
     const padLat = 0.0022;
     const padLon = 0.0032;
+    const startPt = coords[0];
+    const endPt = coords[coords.length - 1];
 
     for (const poi of notablePois) {
       if (
@@ -212,6 +280,14 @@ function collectAnchorsForRoute(route: RouteResult, notablePois: NotablePoi[]): 
         poi.lat > maxLat + padLat ||
         poi.lon < minLon - padLon ||
         poi.lon > maxLon + padLon
+      ) {
+        continue;
+      }
+
+      // пропускаємо заклади біля самого старту чи фінішу, щоб не дублювати кінцеві точки
+      if (
+        (startPt && haversineMeters(startPt[1], startPt[0], poi.lat, poi.lon) < 350) ||
+        (endPt && haversineMeters(endPt[1], endPt[0], poi.lat, poi.lon) < 350)
       ) {
         continue;
       }

@@ -133,8 +133,6 @@ function syncPoiLayers(
   map: maplibregl.Map,
   geojson: GeoJSON.FeatureCollection<GeoJSON.Point>,
 ) {
-  if (!map.isStyleLoaded()) return;
-
   registerPoiDotImages(map);
 
   const existing = map.getSource(POIS_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
@@ -210,8 +208,6 @@ function syncRouteLayers(
   routes: RouteResult[],
   selectedRouteId: string | null,
 ) {
-  if (!map.isStyleLoaded()) return;
-
   const selected = routes.find((r) => r.id === selectedRouteId) ?? routes[0] ?? null;
   const alternatives = routes.filter((r) => !selected || r.id !== selected.id);
 
@@ -713,7 +709,7 @@ export function KyivMap({
   // оновлюємо всі лінії маршрутів; камеру м'яко підвертаємо лише при зміні маршруту чи пари точок
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || !styleReadyRef.current) return;
 
     syncRouteLayers(map, routes, selectedRouteId);
 
