@@ -6,7 +6,8 @@ import { PoiIndex } from '../poiIndex';
 import { triangulateLandmarks } from '../triangulate';
 import { parseLandmarksPhrase } from '../voiceParser';
 import { buildOfflineRoute, formatOsrmStepInstruction } from '../routing';
-import { bearingDegrees, bearingToUkrainian, haversineMeters } from '../geo';
+import { bearingDegrees, bearingToUkrainian, computeRouteHeading, haversineMeters } from '../geo';
+import { getPoiDisplayTier } from '../poiMapLayer';
 
 // завантажуємо реальну базу орієнтирів києва для інтеграційної перевірки
 const rawPoisPath = path.resolve(process.cwd(), 'public', 'kyiv-pois.json');
@@ -70,6 +71,46 @@ describe('геометрія та маршрути', () => {
       'driving',
     );
     expect(turn).toBe('Поверніть ліворуч на вулиця Хрещатик');
+  });
+
+  it('визначає напрямок руху по маршруту та пріоритет відображення точок по зуму', () => {
+    // маршрут на північний схід
+    const heading = computeRouteHeading(
+      [
+        [30.52, 50.45],
+        [30.522, 50.452],
+        [30.525, 50.455],
+      ],
+      { lat: 50.45, lon: 30.52 },
+      { lat: 50.455, lon: 30.525 },
+    );
+    expect(heading).toBeGreaterThan(20);
+    expect(heading).toBeLessThan(60);
+
+    const metroTier = getPoiDisplayTier({
+      id: 1,
+      n: 'Метро Хрещатик',
+      c: 'm',
+      la: 50.447,
+      lo: 30.522,
+      normName: 'метро хрещатик',
+      normBrand: '',
+      normStreet: '',
+      searchText: 'метро хрещатик',
+    });
+    const silpoTier = getPoiDisplayTier({
+      id: 2,
+      n: 'Сільпо',
+      c: 's',
+      la: 50.447,
+      lo: 30.522,
+      normName: 'сільпо',
+      normBrand: 'сільпо',
+      normStreet: '',
+      searchText: 'сільпо',
+    });
+    expect(metroTier).toBe(1);
+    expect(silpoTier).toBe(2);
   });
 });
 

@@ -1,12 +1,12 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import {
   AlertCircle,
   LocateFixed,
+  MapPin,
   Mic,
   MicOff,
   Plus,
   Radar,
-  Search,
   X,
 } from 'lucide-react';
 import type { LandmarkCluster } from '../types';
@@ -25,6 +25,7 @@ interface LandmarksPanelProps {
   onRunSearch: (nextTags?: string[], nextRadius?: number) => void;
   onExpandRadius: () => void;
   onSelectCluster: (cluster: LandmarkCluster) => void;
+  onStartPickOnMap: () => void;
 }
 
 export function LandmarksPanel({
@@ -38,9 +39,9 @@ export function LandmarksPanel({
   onRunSearch,
   onExpandRadius,
   onSelectCluster,
+  onStartPickOnMap,
 }: LandmarksPanelProps) {
   const [draft, setDraft] = useState('');
-  const inputRef = useRef<HTMLInputElement | null>(null);
 
   // голосовий ввід одразу парсить фразу і запускає пошук кластерів
   const voice = useVoiceInput({
@@ -48,7 +49,6 @@ export function LandmarksPanel({
       const parsed = parseLandmarksPhrase(transcript, 3);
       if (parsed.length === 0) return;
 
-      // якщо користувач уже додав 1 орієнтир, доповнюємо, інакше замінюємо
       const merged =
         parsed.length === 1 && tags.length > 0 && tags.length < 3
           ? [...tags, parsed[0]].slice(0, 3)
@@ -109,39 +109,33 @@ export function LandmarksPanel({
   const canSearch = (tags.length > 0 || draft.trim().length >= 2) && !poiLoading;
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-2.5">
       {/* активні теги орієнтирів (1-3) */}
       {tags.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
           {tags.map((tag, index) => (
             <span
               key={`${tag}-${index}`}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3 py-1.5 text-sm font-semibold text-emerald-100"
+              className="inline-flex items-center gap-1 rounded-full bg-[#e8f0fe] px-3 py-1 text-sm font-medium text-[#1967d2]"
             >
               <span>{tag}</span>
               <button
                 type="button"
                 onClick={() => handleRemoveTag(index)}
                 aria-label={`Прибрати ${tag}`}
-                className="rounded-full p-0.5 text-emerald-300 hover:bg-emerald-400/20"
+                className="rounded-full p-0.5 text-[#1967d2] hover:bg-[#d2e3fc]"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             </span>
           ))}
-          {tags.length < 3 && (
-            <span className="text-xs text-slate-400">
-              можна додати ще {3 - tags.length}
-            </span>
-          )}
         </div>
       )}
 
-      {/* поле вводу орієнтирів + велика кнопка мікрофона */}
+      {/* поле вводу орієнтирів + кругла кнопка мікрофона */}
       <div className="flex items-center gap-2">
         <div className="relative flex-1">
           <input
-            ref={inputRef}
             type="text"
             value={draft}
             disabled={tags.length >= 3}
@@ -149,41 +143,40 @@ export function LandmarksPanel({
             onKeyDown={handleKeyDown}
             placeholder={
               tags.length === 0
-                ? 'Що бачите поруч? Напр: Сільпо, Нова пошта'
+                ? '1–3 заклади поруч (Сільпо, Нова пошта)'
                 : tags.length < 3
-                  ? 'Додайте ще орієнтир поруч...'
-                  : 'Максимум 3 орієнтири'
+                  ? 'Додайте ще заклад поруч...'
+                  : 'Вже 3 орієнтири'
             }
-            className="min-h-[52px] w-full rounded-2xl border border-slate-700 bg-slate-900/95 pl-3.5 pr-11 text-base text-slate-100 placeholder:text-slate-400 focus:border-emerald-400 focus:outline-none disabled:opacity-50"
+            className="min-h-[48px] w-full rounded-full bg-[#f1f3f4] pl-4 pr-11 text-base text-[#202124] placeholder:text-[#5f6368] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1a73e8] disabled:opacity-50"
           />
           {draft.trim().length >= 2 && tags.length < 3 && (
             <button
               type="button"
               onClick={() => commitDraft(false)}
               aria-label="Додати орієнтир"
-              className="absolute right-2 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-xl bg-slate-800 text-emerald-300 active:scale-95"
+              className="absolute right-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full bg-white text-[#1a73e8] shadow-sm active:scale-95"
             >
               <Plus className="h-4 w-4" />
             </button>
           )}
         </div>
 
-        {/* велика кнопка голосового вводу */}
         <button
           type="button"
           onClick={voice.toggle}
           disabled={!voice.isSupported}
-          aria-label={voice.isListening ? 'Зупинити запис голосу' : 'Надиктувати орієнтири'}
-          className={`relative flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-2xl border font-bold shadow-lg transition active:scale-95 ${
+          aria-label={voice.isListening ? 'Зупинити запис' : 'Надиктувати орієнтири'}
+          className={`relative flex h-12 w-12 shrink-0 items-center justify-center rounded-full transition active:scale-95 ${
             voice.isListening
-              ? 'border-rose-400 bg-rose-500 text-white shadow-rose-500/35'
+              ? 'bg-[#ea4335] text-white shadow-md'
               : voice.isSupported
-                ? 'border-sky-400/50 bg-sky-500/20 text-sky-200 hover:bg-sky-500/30'
-                : 'border-slate-800 bg-slate-900 text-slate-600'
+                ? 'bg-[#e8f0fe] text-[#1a73e8] hover:bg-[#d2e3fc]'
+                : 'bg-slate-100 text-slate-400'
           }`}
         >
           {voice.isListening && (
-            <span className="you-here-pulse absolute inset-0 rounded-2xl bg-rose-400/50" />
+            <span className="you-here-pulse absolute inset-0 rounded-full bg-[#ea4335]/40" />
           )}
           {voice.isListening ? (
             <MicOff className="relative h-5 w-5" />
@@ -193,18 +186,16 @@ export function LandmarksPanel({
         </button>
       </div>
 
-      {/* індикатор активного розпізнавання голосу */}
+      {/* активне розпізнавання голосу */}
       {voice.isListening && (
-        <div className="flex items-center justify-between gap-2 rounded-2xl border border-rose-400/40 bg-rose-500/15 px-3.5 py-2.5 text-sm text-rose-100">
+        <div className="flex items-center justify-between gap-2 rounded-2xl bg-red-50 px-3.5 py-2 text-sm text-red-700">
           <span className="truncate">
-            {voice.interimText
-              ? `Слухаю: «${voice.interimText}»`
-              : 'Говоріть: напр. «Сільпо і Нова пошта поруч з ОККО»'}
+            {voice.interimText ? `«${voice.interimText}»` : 'Слухаю... назвіть заклади поруч'}
           </span>
           <button
             type="button"
             onClick={voice.stop}
-            className="shrink-0 rounded-lg bg-rose-500 px-2.5 py-1 text-xs font-bold text-white"
+            className="shrink-0 rounded-full bg-[#ea4335] px-2.5 py-0.5 text-xs font-semibold text-white"
           >
             Стоп
           </button>
@@ -212,7 +203,7 @@ export function LandmarksPanel({
       )}
 
       {voice.error && (
-        <div className="flex items-center justify-between gap-2 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+        <div className="flex items-center justify-between gap-2 rounded-2xl bg-amber-50 px-3 py-2 text-xs text-amber-800">
           <span>{voice.error}</span>
           <button type="button" onClick={voice.clearError}>
             <X className="h-3.5 w-3.5" />
@@ -220,96 +211,83 @@ export function LandmarksPanel({
         </div>
       )}
 
-      {/* головна кнопка пошуку позиції */}
-      <button
-        type="button"
-        disabled={!canSearch}
-        onClick={() => commitDraft(true)}
-        className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-400 px-4 text-base font-extrabold text-slate-950 shadow-lg shadow-emerald-500/20 transition active:scale-[0.99] disabled:bg-slate-800 disabled:text-slate-500 disabled:shadow-none"
-      >
-        <Search className="h-4 w-4" />
-        <span>
-          {poiLoading ? 'Завантаження бази Києва...' : 'Визначити де я'}
-        </span>
-      </button>
+      {/* дві прості дії: знайти за орієнтирами або вказати на карті */}
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          disabled={!canSearch}
+          onClick={() => commitDraft(true)}
+          className="flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-full bg-[#1a73e8] px-4 text-sm font-semibold text-white shadow-sm active:scale-[0.99] transition disabled:bg-slate-200 disabled:text-slate-400 disabled:shadow-none"
+        >
+          <LocateFixed className="h-4 w-4" />
+          <span>{poiLoading ? 'Завантаження...' : 'Визначити де я'}</span>
+        </button>
 
-      {/* підказка, коли пошук ще не запускався */}
-      {!hasSearched && tags.length === 0 && (
-        <p className="px-1 text-xs leading-relaxed text-slate-400">
-          Введіть або продиктуйте 2–3 заклади поруч (наприклад, «Сільпо і Нова пошта» або «Макдональдс, Єва»). Пошук працює повністю офлайн і пробачає одруківки.
-        </p>
-      )}
+        <button
+          type="button"
+          onClick={onStartPickOnMap}
+          className="flex min-h-[46px] shrink-0 items-center gap-1.5 rounded-full bg-[#f1f3f4] px-4 text-sm font-medium text-[#202124] hover:bg-[#e8eaed] active:scale-95 transition"
+        >
+          <MapPin className="h-4 w-4 text-[#1a73e8]" />
+          <span>На карті</span>
+        </button>
+      </div>
 
-      {/* повідомлення про нерозпізнані в базі назви */}
+      {/* не знайдено назви в базі */}
       {hasSearched && missingQueries.length > 0 && (
-        <div className="flex items-start gap-2.5 rounded-2xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-3 text-xs text-amber-100">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-          <div>
-            Не знайдено в локальній базі:{' '}
-            <strong className="font-bold">
-              {missingQueries.map((q) => `«${q}»`).join(', ')}
-            </strong>
-            . Спробуйте іншу назву поруч або більш відомий заклад.
-          </div>
+        <div className="flex items-start gap-2 rounded-2xl bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <span>
+            Не знайдено в базі: <strong>{missingQueries.join(', ')}</strong>. Спробуйте інший заклад поруч.
+          </span>
         </div>
       )}
 
-      {/* немає перетинів у поточному радіусі -> кнопка розширення до 500м */}
+      {/* немає перетинів -> кнопка розширення радіуса до 500м */}
       {hasSearched && missingQueries.length === 0 && clusters.length === 0 && (
-        <div className="flex flex-col gap-2.5 rounded-2xl border border-slate-700/90 bg-slate-900/80 px-3.5 py-3.5">
-          <div className="text-sm text-slate-200">
-            Збігів у радіусі <strong>{radiusMeters} м</strong> не знайдено.
+        <div className="flex flex-col gap-2 rounded-2xl bg-[#f8f9fa] px-3.5 py-3">
+          <div className="text-sm text-[#3c4043]">
+            Збігів у радіусі {radiusMeters} м не знайдено.
           </div>
-          {radiusMeters < 500 ? (
+          {radiusMeters < 500 && (
             <button
               type="button"
               onClick={onExpandRadius}
-              className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-sky-400/50 bg-sky-500/20 px-3 text-sm font-bold text-sky-100 active:scale-95 transition"
+              className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full bg-[#e8f0fe] px-3 text-sm font-semibold text-[#1a73e8] active:scale-95 transition"
             >
               <Radar className="h-4 w-4" />
               <span>Розширити радіус до 500 м</span>
             </button>
-          ) : (
-            <div className="text-xs text-slate-400">
-              Спробуйте прибрати один із орієнтирів або замінити його на найближчий супермаркет, АЗС чи метро.
-            </div>
           )}
         </div>
       )}
 
       {/* список знайдених варіантів, коли кластерів кілька */}
       {clusters.length > 1 && (
-        <div className="flex flex-col gap-2">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-xs font-semibold text-sky-300">
-              Знайдено {clusters.length} варіантів (радіус {radiusMeters} м) — оберіть свій:
-            </span>
-            {tags.length === 1 && (
-              <span className="text-[11px] text-slate-400">+ ще 1 заклад звузить</span>
-            )}
+        <div className="flex flex-col gap-1">
+          <div className="px-1 text-xs font-medium text-[#5f6368]">
+            Оберіть своє місце ({clusters.length}):
           </div>
-
-          <div className="thin-scroll flex max-h-[30dvh] flex-col gap-1.5 overflow-y-auto pr-0.5">
+          <div className="thin-scroll flex max-h-[28dvh] flex-col divide-y divide-slate-100 overflow-y-auto">
             {clusters.map((cluster, idx) => (
               <button
                 key={cluster.id}
                 type="button"
                 onClick={() => onSelectCluster(cluster)}
-                className="flex min-h-[58px] items-center gap-3 rounded-2xl border border-slate-700/80 bg-slate-900/95 px-3 py-2.5 text-left hover:border-sky-400/60 active:scale-[0.99] transition"
+                className="flex min-h-[54px] items-center gap-3 px-1 py-2 text-left active:bg-slate-50"
               >
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-sky-500 text-sm font-extrabold text-slate-950">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#1a73e8] text-xs font-bold text-white">
                   {idx + 1}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-bold text-slate-100">
+                  <div className="truncate text-sm font-medium text-[#202124]">
                     {cluster.street || formatCoords(cluster.lat, cluster.lon)}
                   </div>
-                  <div className="truncate text-xs text-slate-400">
+                  <div className="truncate text-xs text-[#5f6368]">
                     {cluster.pois.map((p) => p.n).join(' • ')}
                     {cluster.spreadMeters > 0 ? ` (~${cluster.spreadMeters} м)` : ''}
                   </div>
                 </div>
-                <LocateFixed className="h-4 w-4 shrink-0 text-emerald-400" />
               </button>
             ))}
           </div>

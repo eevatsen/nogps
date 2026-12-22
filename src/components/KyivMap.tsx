@@ -1,81 +1,181 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
-import { Compass, Crosshair, Maximize2, Minus, Plus } from 'lucide-react';
-import type { LandmarkCluster, MapPoint, RouteResult, RouteStep } from '../types';
-import { KYIV_CENTER } from '../lib/geo';
+import { Compass, LocateFixed } from 'lucide-react';
+import type { LandmarkCluster, MapPoint, PoiRecord, RouteResult, RouteStep } from '../types';
+import { bearingDegrees, computeRouteHeading, formatCoords, KYIV_CENTER } from '../lib/geo';
+import { buildPoisGeoJson, createPoiDotImageData } from '../lib/poiMapLayer';
 
-// основний і резервний темні векторні стилі без api-ключів
-const PRIMARY_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
-const FALLBACK_STYLE_URL = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
+// світлі векторні стилі openfreemap у стилі google maps без api-ключів
+const PRIMARY_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
+const FALLBACK_STYLE_URL = 'https://tiles.openfreemap.org/styles/bright';
 
 const ROUTE_SOURCE_ID = 'nogps-route-source';
 const ROUTE_CASING_LAYER_ID = 'nogps-route-casing';
 const ROUTE_LINE_LAYER_ID = 'nogps-route-line';
 
+const POIS_SOURCE_ID = 'nogps-pois-source';
+const POI_LAYER_SPECS = [
+  { id: 'nogps-pois-t1', tier: 1, minzoom: 11.5, textSize: [11, 13], bold: true },
+  { id: 'nogps-pois-t2', tier: 2, minzoom: 13.2, textSize: [10.5, 12.5], bold: false },
+  { id: 'nogps-pois-t3', tier: 3, minzoom: 14.7, textSize: [10.5, 12], bold: false },
+  { id: 'nogps-pois-t4', tier: 4, minzoom: 16.0, textSize: [10, 11.5], bold: false },
+] as const;
+
+const POI_LAYER_IDS = POI_LAYER_SPECS.map((s) => s.id);
+
+// кольори категорій орієнтирів у палітрі google maps
+const POI_CATEGORY_COLORS: Record<string, string> = {
+  m: '#1a73e8',
+  p: '#188038',
+  s: '#1967d2',
+  a: '#e37400',
+  l: '#00897b',
+};
+
+export type MapPickMode = 'none' | 'origin' | 'destination';
+
 interface KyivMapProps {
+  pois: PoiRecord[];
   origin: MapPoint | null;
   destination: MapPoint | null;
   clusters: LandmarkCluster[];
-  activeClusterPois: Array<{ name: string; lat: number; lon: number }>;
   route: RouteResult | null;
   focusedStep: RouteStep | null;
-  pickFinishMode: boolean;
+  pickMode: MapPickMode;
   bottomPadding: number;
   onSelectCluster: (cluster: LandmarkCluster) => void;
-  onPickFinishOnMap: (lat: number, lon: number) => void;
-  onTogglePickFinishMode: () => void;
+  onPickPoint: (point: MapPoint) => void;
+  onTapMapFeature: (point: MapPoint) => void;
 }
 
-// створюємо dom-елемент маркера "ви тут"
+// класична синя пульсуюча точка "ви тут" у стилі google maps
 function createOriginMarkerEl(): HTMLDivElement {
   const root = document.createElement('div');
-  root.className = 'relative flex items-center justify-center pointer-events-auto';
+  root.className = 'relative flex items-center justify-center pointer-events-none';
   root.innerHTML = `
-    <span class="you-here-pulse absolute h-9 w-9 rounded-full bg-emerald-400/45"></span>
-    <span class="relative h-5 w-5 rounded-full bg-emerald-400 border-[3px] border-[#090d16] shadow-[0_0_18px_rgba(16,185,129,0.9)]"></span>
-    <span class="absolute -top-8 whitespace-nowrap rounded-full bg-emerald-500 px-2.5 py-0.5 text-[11px] font-bold text-slate-950 shadow-lg">Ви тут</span>
+    <span class="you-here-pulse absolute h-10 w-10 rounded-full bg-[#1a73e8]/30"></span>
+    <span class="relative h-5 w-5 rounded-full bg-[#1a73e8] border-[3px] border-white shadow-[0_2px_8px_rgba(26,115,232,0.55)]"></span>
   `;
   return root;
 }
 
-// створюємо dom-елемент маркера "фініш"
+// червоний маркер фінішу у стилі google maps
 function createDestinationMarkerEl(): HTMLDivElement {
   const root = document.createElement('div');
-  root.className = 'relative flex flex-col items-center pointer-events-auto';
+  root.className = 'relative flex flex-col items-center pointer-events-none';
   root.innerHTML = `
-    <span class="whitespace-nowrap rounded-full bg-amber-400 px-2.5 py-0.5 text-[11px] font-bold text-slate-950 shadow-lg mb-1">Фініш</span>
-    <span class="flex h-7 w-7 items-center justify-center rounded-full bg-amber-400 text-slate-950 border-[3px] border-[#090d16] shadow-[0_0_18px_rgba(251,191,36,0.85)] font-black text-xs">⚑</span>
+    <svg width="30" height="38" viewBox="0 0 30 38" fill="none" xmlns="http://www.w3.org/2000/svg" class="drop-shadow-[0_3px_6px_rgba(0,0,0,0.3)]">
+      <path d="M15 0C6.716 0 0 6.716 0 15C0 25.5 15 38 15 38C15 38 30 25.5 30 15C30 6.716 23.284 0 15 0Z" fill="#EA4335"/>
+      <circle cx="15" cy="14" r="5.5" fill="#B31412"/>
+      <circle cx="15" cy="14" r="3.5" fill="#FFFFFF"/>
+    </svg>
   `;
   return root;
 }
 
-// створюємо dom-елемент пронумерованого кластера-кандидата
+// пронумерований маркер кластера-кандидата
 function createClusterMarkerEl(index: number, label: string): HTMLButtonElement {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.title = label;
   btn.className =
-    'flex h-9 w-9 items-center justify-center rounded-full bg-sky-500 text-slate-950 font-extrabold text-sm border-[3px] border-[#090d16] shadow-[0_0_16px_rgba(56,189,248,0.85)] active:scale-95 transition-transform cursor-pointer';
+    'flex h-9 w-9 items-center justify-center rounded-full bg-[#1a73e8] text-white font-bold text-sm border-[3px] border-white shadow-[0_3px_10px_rgba(26,115,232,0.45)] active:scale-95 transition-transform cursor-pointer';
   btn.textContent = String(index + 1);
   return btn;
 }
 
-// створюємо dom-елемент орієнтира, що увійшов у визначений кластер
-function createMatchedPoiMarkerEl(name: string): HTMLDivElement {
+// підсвітка обраного кроку маршруту
+function createStepMarkerEl(): HTMLDivElement {
   const root = document.createElement('div');
-  root.className = 'flex flex-col items-center pointer-events-none';
-  root.innerHTML = `
-    <span class="rounded-md bg-slate-950/90 border border-emerald-400/40 px-1.5 py-0.5 text-[10px] font-medium text-emerald-200 whitespace-nowrap max-w-[140px] truncate mb-0.5">${name.replace(/</g, '&lt;')}</span>
-    <span class="h-2.5 w-2.5 rounded-full bg-emerald-300 border-2 border-[#090d16]"></span>
-  `;
+  root.className =
+    'h-4 w-4 rounded-full bg-white border-[4px] border-[#1a73e8] shadow-[0_2px_8px_rgba(0,0,0,0.3)]';
   return root;
 }
 
-// створюємо dom-елемент підсвітки обраного кроку маршруту
-function createStepMarkerEl(): HTMLDivElement {
-  const root = document.createElement('div');
-  root.className = 'h-4 w-4 rounded-full bg-sky-300 border-[3px] border-[#090d16] shadow-[0_0_14px_rgba(125,211,252,0.95)]';
-  return root;
+// реєструємо іконки-точки категорій у стилі maplibre
+function registerPoiDotImages(map: maplibregl.Map) {
+  for (const [cat, hex] of Object.entries(POI_CATEGORY_COLORS)) {
+    const imageId = `poi-dot-${cat}`;
+    if (!map.hasImage(imageId)) {
+      map.addImage(imageId, createPoiDotImageData(hex, 18), { pixelRatio: 2 });
+    }
+  }
+}
+
+// синхронізуємо масштабовані шари підписів закладів та орієнтирів
+function syncPoiLayers(
+  map: maplibregl.Map,
+  geojson: GeoJSON.FeatureCollection<GeoJSON.Point>,
+) {
+  if (!map.isStyleLoaded()) return;
+
+  registerPoiDotImages(map);
+
+  const existing = map.getSource(POIS_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+  if (existing) {
+    existing.setData(geojson);
+  } else {
+    map.addSource(POIS_SOURCE_ID, {
+      type: 'geojson',
+      data: geojson,
+      maxzoom: 16,
+      buffer: 64,
+    });
+  }
+
+  for (const spec of POI_LAYER_SPECS) {
+    if (map.getLayer(spec.id)) continue;
+
+    map.addLayer({
+      id: spec.id,
+      type: 'symbol',
+      source: POIS_SOURCE_ID,
+      minzoom: spec.minzoom,
+      filter: ['==', ['get', 'tier'], spec.tier],
+      layout: {
+        'icon-image': ['concat', 'poi-dot-', ['get', 'cat']],
+        'icon-size': 1,
+        'icon-allow-overlap': false,
+        'text-field': ['get', 'name'],
+        'text-font': [spec.bold ? 'Noto Sans Bold' : 'Noto Sans Regular'],
+        'text-size': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          spec.minzoom,
+          spec.textSize[0],
+          18,
+          spec.textSize[1],
+        ],
+        'text-anchor': 'top',
+        'text-offset': [0, 0.55],
+        'text-max-width': 9,
+        'text-padding': 5,
+        'text-allow-overlap': false,
+        'symbol-sort-key': spec.tier,
+      },
+      paint: {
+        'text-color': [
+          'match',
+          ['get', 'cat'],
+          'm',
+          '#1558d6',
+          'p',
+          '#137333',
+          's',
+          '#1967d2',
+          'a',
+          '#b06000',
+          'l',
+          '#00695c',
+          '#3c4043',
+        ],
+        'text-halo-color': '#ffffff',
+        'text-halo-width': 1.8,
+        'text-halo-blur': 0.4,
+      },
+    });
+  }
 }
 
 // оновлюємо або створюємо geojson-шар лінії маршруту
@@ -112,64 +212,72 @@ function syncRouteLayers(map: maplibregl.Map, route: RouteResult | null) {
     });
   }
 
+  // розміщуємо лінію маршруту під підписами орієнтирів, щоб текст залишався читабельним
+  const beforeId = map.getLayer(POI_LAYER_SPECS[0].id) ? POI_LAYER_SPECS[0].id : undefined;
+
   if (!map.getLayer(ROUTE_CASING_LAYER_ID)) {
-    map.addLayer({
-      id: ROUTE_CASING_LAYER_ID,
-      type: 'line',
-      source: ROUTE_SOURCE_ID,
-      layout: {
-        'line-join': 'round',
-        'line-cap': 'round',
+    map.addLayer(
+      {
+        id: ROUTE_CASING_LAYER_ID,
+        type: 'line',
+        source: ROUTE_SOURCE_ID,
+        layout: {
+          'line-join': 'round',
+          'line-cap': 'round',
+        },
+        paint: {
+          'line-color': '#174ea6',
+          'line-width': 9.5,
+          'line-opacity': 0.9,
+        },
       },
-      paint: {
-        'line-color': '#082f49',
-        'line-width': 9,
-        'line-opacity': 0.85,
-      },
-    });
+      beforeId,
+    );
   }
 
   if (!map.getLayer(ROUTE_LINE_LAYER_ID)) {
-    map.addLayer({
-      id: ROUTE_LINE_LAYER_ID,
-      type: 'line',
-      source: ROUTE_SOURCE_ID,
-      layout: {
-        'line-join': 'round',
-        'line-cap': 'round',
+    map.addLayer(
+      {
+        id: ROUTE_LINE_LAYER_ID,
+        type: 'line',
+        source: ROUTE_SOURCE_ID,
+        layout: {
+          'line-join': 'round',
+          'line-cap': 'round',
+        },
+        paint: {
+          'line-color': '#4285f4',
+          'line-width': 6,
+          'line-opacity': 1,
+        },
       },
-      paint: {
-        'line-color': '#38bdf8',
-        'line-width': 5,
-        'line-opacity': 0.95,
-      },
-    });
+      beforeId,
+    );
   }
 
-  // перемикаємо стиль лінії між онлайн-маршрутом і пунктирною офлайн-прямою
   if (route?.isOfflineFallback) {
-    map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-color', '#fbbf24');
+    map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-color', '#d97706');
     map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-dasharray', [2, 2]);
-    map.setPaintProperty(ROUTE_CASING_LAYER_ID, 'line-opacity', 0.35);
+    map.setPaintProperty(ROUTE_CASING_LAYER_ID, 'line-opacity', 0.25);
   } else {
-    map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-color', '#38bdf8');
+    map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-color', '#4285f4');
     map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-dasharray', [1, 0]);
-    map.setPaintProperty(ROUTE_CASING_LAYER_ID, 'line-opacity', 0.85);
+    map.setPaintProperty(ROUTE_CASING_LAYER_ID, 'line-opacity', 0.9);
   }
 }
 
 export function KyivMap({
+  pois,
   origin,
   destination,
   clusters,
-  activeClusterPois,
   route,
   focusedStep,
-  pickFinishMode,
+  pickMode,
   bottomPadding,
   onSelectCluster,
-  onPickFinishOnMap,
-  onTogglePickFinishMode,
+  onPickPoint,
+  onTapMapFeature,
 }: KyivMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -180,12 +288,17 @@ export function KyivMap({
   const destMarkerRef = useRef<maplibregl.Marker | null>(null);
   const stepMarkerRef = useRef<maplibregl.Marker | null>(null);
   const clusterMarkersRef = useRef<maplibregl.Marker[]>([]);
-  const poiMarkersRef = useRef<maplibregl.Marker[]>([]);
 
-  const pickModeRef = useRef(pickFinishMode);
-  pickModeRef.current = pickFinishMode;
-  const onPickRef = useRef(onPickFinishOnMap);
-  onPickRef.current = onPickFinishOnMap;
+  const poisGeoJson = useMemo(() => buildPoisGeoJson(pois), [pois]);
+  const poisGeoJsonRef = useRef(poisGeoJson);
+  poisGeoJsonRef.current = poisGeoJson;
+
+  const pickModeRef = useRef(pickMode);
+  pickModeRef.current = pickMode;
+  const onPickPointRef = useRef(onPickPoint);
+  onPickPointRef.current = onPickPoint;
+  const onTapMapFeatureRef = useRef(onTapMapFeature);
+  onTapMapFeatureRef.current = onTapMapFeature;
   const onSelectClusterRef = useRef(onSelectCluster);
   onSelectClusterRef.current = onSelectCluster;
   const routeRef = useRef(route);
@@ -193,7 +306,7 @@ export function KyivMap({
 
   const [bearing, setBearing] = useState(0);
 
-  // ініціалізація карти maplibre gl
+  // ініціалізація світлої векторної карти maplibre gl
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -202,7 +315,7 @@ export function KyivMap({
       container,
       style: PRIMARY_STYLE_URL,
       center: KYIV_CENTER,
-      zoom: 12,
+      zoom: 12.2,
       minZoom: 9.5,
       maxZoom: 18.5,
       attributionControl: { compact: true },
@@ -211,17 +324,15 @@ export function KyivMap({
     map.dragRotate.enable();
     map.touchZoomRotate.enableRotation();
 
-    map.on('load', () => {
+    const applyCustomLayers = () => {
       styleReadyRef.current = true;
+      syncPoiLayers(map, poisGeoJsonRef.current);
       syncRouteLayers(map, routeRef.current);
-    });
+    };
 
-    map.on('style.load', () => {
-      styleReadyRef.current = true;
-      syncRouteLayers(map, routeRef.current);
-    });
+    map.on('load', applyCustomLayers);
+    map.on('style.load', applyCustomLayers);
 
-    // якщо основний стиль недоступний, автоматично підключаємо резервний
     map.on('error', () => {
       if (!styleReadyRef.current && !fallbackAppliedRef.current) {
         fallbackAppliedRef.current = true;
@@ -233,15 +344,47 @@ export function KyivMap({
       setBearing(map.getBearing());
     });
 
+    // витягуємо назву закладу, якщо користувач тапнув прямо по підпису на карті
+    const extractPointFromEvent = (e: maplibregl.MapMouseEvent): MapPoint => {
+      const existingPoiLayers = POI_LAYER_IDS.filter((id) => Boolean(map.getLayer(id)));
+      const hits =
+        existingPoiLayers.length > 0
+          ? map.queryRenderedFeatures(e.point, { layers: existingPoiLayers })
+          : [];
+
+      const top = hits[0];
+      if (top && top.geometry.type === 'Point') {
+        const [lon, lat] = top.geometry.coordinates;
+        const name = String(top.properties?.name || 'Точка на карті');
+        const street = String(top.properties?.street || '') || formatCoords(lat, lon);
+        return { name, street, lat, lon, source: 'poi' };
+      }
+
+      return {
+        name: 'Точка на карті',
+        street: formatCoords(e.lngLat.lat, e.lngLat.lng),
+        lat: e.lngLat.lat,
+        lon: e.lngLat.lng,
+        source: 'map',
+      };
+    };
+
     map.on('click', (e) => {
-      if (!pickModeRef.current) return;
-      onPickRef.current(e.lngLat.lat, e.lngLat.lng);
+      const point = extractPointFromEvent(e);
+      if (pickModeRef.current !== 'none') {
+        onPickPointRef.current(point);
+        return;
+      }
+      // поза режимом вибору тап по підпису закладу пропонує поставити старт або фініш
+      if (point.source === 'poi') {
+        onTapMapFeatureRef.current(point);
+      }
     });
 
-    // правий клік або довгий тап дозволяє швидко задати фініш
+    // довгий тап або пкм відкриває вибір "я тут" / "сюди" у будь-якій точці карти
     map.on('contextmenu', (e) => {
       e.preventDefault();
-      onPickRef.current(e.lngLat.lat, e.lngLat.lng);
+      onTapMapFeatureRef.current(extractPointFromEvent(e));
     });
 
     mapRef.current = map;
@@ -251,21 +394,27 @@ export function KyivMap({
       destMarkerRef.current?.remove();
       stepMarkerRef.current?.remove();
       clusterMarkersRef.current.forEach((m) => m.remove());
-      poiMarkersRef.current.forEach((m) => m.remove());
       map.remove();
       mapRef.current = null;
       styleReadyRef.current = false;
     };
   }, []);
 
-  // підсвічуємо курсор-перехрестя у режимі вибору фінішу на карті
+  // оновлюємо шар орієнтирів після завантаження локальної бази
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !styleReadyRef.current) return;
+    syncPoiLayers(map, poisGeoJson);
+  }, [poisGeoJson]);
+
+  // курсор-перехрестя у режимі вказування точки на карті
   useEffect(() => {
     const canvas = mapRef.current?.getCanvas();
     if (!canvas) return;
-    canvas.style.cursor = pickFinishMode ? 'crosshair' : '';
-  }, [pickFinishMode]);
+    canvas.style.cursor = pickMode !== 'none' ? 'crosshair' : '';
+  }, [pickMode]);
 
-  // маркер "ви тут" і плавний переліт до позиції
+  // маркер "ви тут"
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -275,22 +424,21 @@ export function KyivMap({
 
     if (!origin) return;
 
-    const marker = new maplibregl.Marker({
+    originMarkerRef.current = new maplibregl.Marker({
       element: createOriginMarkerEl(),
       anchor: 'center',
     })
       .setLngLat([origin.lon, origin.lat])
       .addTo(map);
 
-    originMarkerRef.current = marker;
-
-    // якщо фініш ще не заданий, одразу плавно летимо до поточної позиції
     if (!destination) {
       map.flyTo({
         center: [origin.lon, origin.lat],
         zoom: Math.max(map.getZoom(), 15.2),
-        padding: { top: 80, right: 40, bottom: bottomPadding, left: 40 },
-        duration: 900,
+        bearing: 0,
+        pitch: 0,
+        padding: { top: 64, right: 32, bottom: bottomPadding, left: 32 },
+        duration: 850,
       });
     }
   }, [origin, destination, bottomPadding]);
@@ -305,43 +453,24 @@ export function KyivMap({
 
     if (!destination) return;
 
-    const marker = new maplibregl.Marker({
+    destMarkerRef.current = new maplibregl.Marker({
       element: createDestinationMarkerEl(),
       anchor: 'bottom',
     })
       .setLngLat([destination.lon, destination.lat])
       .addTo(map);
 
-    destMarkerRef.current = marker;
-
     if (!origin) {
       map.flyTo({
         center: [destination.lon, destination.lat],
         zoom: Math.max(map.getZoom(), 14.5),
-        padding: { top: 80, right: 40, bottom: bottomPadding, left: 40 },
-        duration: 850,
+        bearing: 0,
+        pitch: 0,
+        padding: { top: 64, right: 32, bottom: bottomPadding, left: 32 },
+        duration: 800,
       });
     }
   }, [destination, origin, bottomPadding]);
-
-  // маркери орієнтирів обраного кластера
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-
-    poiMarkersRef.current.forEach((m) => m.remove());
-    poiMarkersRef.current = [];
-
-    for (const poi of activeClusterPois) {
-      const marker = new maplibregl.Marker({
-        element: createMatchedPoiMarkerEl(poi.name),
-        anchor: 'bottom',
-      })
-        .setLngLat([poi.lon, poi.lat])
-        .addTo(map);
-      poiMarkersRef.current.push(marker);
-    }
-  }, [activeClusterPois]);
 
   // пронумеровані маркери кандидатів, коли знайдено кілька кластерів
   useEffect(() => {
@@ -380,36 +509,47 @@ export function KyivMap({
 
     if (!bounds.isEmpty()) {
       map.fitBounds(bounds, {
-        padding: { top: 90, right: 55, bottom: bottomPadding + 20, left: 55 },
+        bearing: 0,
+        pitch: 0,
+        padding: { top: 76, right: 48, bottom: bottomPadding + 20, left: 48 },
         maxZoom: 14.5,
         duration: 800,
       });
     }
   }, [clusters, bottomPadding]);
 
-  // синхронізація лінії маршруту та підгонка камери під весь маршрут
+  // лінія маршруту і автоматичний поворот карти в напрямку руху
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     syncRouteLayers(map, route);
 
-    if (!route || route.geometry.coordinates.length < 2) return;
+    if (!route || !origin || !destination || route.geometry.coordinates.length < 2) return;
+
+    const travelBearing = computeRouteHeading(
+      route.geometry.coordinates,
+      origin,
+      destination,
+    );
 
     const bounds = new maplibregl.LngLatBounds();
     for (const coord of route.geometry.coordinates) {
       bounds.extend(coord);
     }
+
     if (!bounds.isEmpty()) {
       map.fitBounds(bounds, {
-        padding: { top: 96, right: 56, bottom: bottomPadding + 24, left: 56 },
+        bearing: travelBearing,
+        pitch: 24,
+        padding: { top: 76, right: 48, bottom: bottomPadding + 24, left: 48 },
         maxZoom: 16,
-        duration: 850,
+        duration: 900,
       });
     }
-  }, [route, bottomPadding]);
+  }, [route, origin, destination, bottomPadding]);
 
-  // переліт до конкретного повороту при тапі у списку покрокових інструкцій
+  // переліт до конкретного повороту з орієнтацією по маршруту
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -419,45 +559,57 @@ export function KyivMap({
 
     if (!focusedStep) return;
 
-    const marker = new maplibregl.Marker({
+    stepMarkerRef.current = new maplibregl.Marker({
       element: createStepMarkerEl(),
       anchor: 'center',
     })
       .setLngLat(focusedStep.location)
       .addTo(map);
-    stepMarkerRef.current = marker;
+
+    let stepBearing = map.getBearing();
+    if (route && destination) {
+      const idx = route.steps.findIndex((s) => s.id === focusedStep.id);
+      const nextLoc =
+        idx >= 0 && idx < route.steps.length - 1
+          ? route.steps[idx + 1].location
+          : ([destination.lon, destination.lat] as [number, number]);
+      stepBearing = Math.round(
+        bearingDegrees(focusedStep.location[1], focusedStep.location[0], nextLoc[1], nextLoc[0]),
+      );
+    }
 
     map.flyTo({
       center: focusedStep.location,
       zoom: 16.5,
-      padding: { top: 80, right: 40, bottom: bottomPadding, left: 40 },
+      bearing: stepBearing,
+      pitch: 28,
+      padding: { top: 72, right: 36, bottom: bottomPadding, left: 36 },
       duration: 650,
     });
-  }, [focusedStep, bottomPadding]);
-
-  const handleZoom = (delta: number) => {
-    const map = mapRef.current;
-    if (!map) return;
-    map.easeTo({ zoom: map.getZoom() + delta, duration: 220 });
-  };
+  }, [focusedStep, route, destination, bottomPadding]);
 
   const handleResetNorth = () => {
-    const map = mapRef.current;
-    if (!map) return;
-    map.easeTo({ bearing: 0, pitch: 0, duration: 350 });
+    mapRef.current?.easeTo({ bearing: 0, pitch: 0, duration: 350 });
   };
 
-  const handleFitView = () => {
+  const handleRecenter = () => {
     const map = mapRef.current;
     if (!map) return;
 
-    if (route && route.geometry.coordinates.length >= 2) {
+    if (route && origin && destination && route.geometry.coordinates.length >= 2) {
+      const travelBearing = computeRouteHeading(
+        route.geometry.coordinates,
+        origin,
+        destination,
+      );
       const bounds = new maplibregl.LngLatBounds();
       for (const coord of route.geometry.coordinates) bounds.extend(coord);
       map.fitBounds(bounds, {
-        padding: { top: 96, right: 56, bottom: bottomPadding + 24, left: 56 },
+        bearing: travelBearing,
+        pitch: 24,
+        padding: { top: 76, right: 48, bottom: bottomPadding + 24, left: 48 },
         maxZoom: 16,
-        duration: 650,
+        duration: 700,
       });
       return;
     }
@@ -466,72 +618,49 @@ export function KyivMap({
     if (focus) {
       map.flyTo({
         center: [focus.lon, focus.lat],
-        zoom: 15,
-        padding: { top: 80, right: 40, bottom: bottomPadding, left: 40 },
+        zoom: 15.2,
+        bearing: 0,
+        pitch: 0,
+        padding: { top: 64, right: 32, bottom: bottomPadding, left: 32 },
         duration: 650,
       });
     } else {
-      map.flyTo({ center: KYIV_CENTER, zoom: 12, duration: 650 });
+      map.flyTo({ center: KYIV_CENTER, zoom: 12.2, bearing: 0, pitch: 0, duration: 650 });
     }
   };
+
+  const isRotated = Math.abs(bearing) > 1.5;
 
   return (
     <div className="relative h-full w-full">
       <div ref={containerRef} className="h-full w-full" />
 
-      {/* кнопки швидкого керування картою праворуч */}
-      <div className="pointer-events-auto fixed right-3 top-24 z-20 flex flex-col gap-2">
-        <button
-          type="button"
-          onClick={handleResetNorth}
-          aria-label="Скинути обертання карти на північ"
-          className="flex h-11 w-11 items-center justify-center rounded-2xl border border-slate-700/80 bg-slate-950/85 text-slate-100 shadow-lg backdrop-blur-md active:scale-95 transition"
-        >
-          <Compass
-            className="h-5 w-5 text-sky-400 transition-transform"
-            style={{ transform: `rotate(${-bearing}deg)` }}
-          />
-        </button>
+      {/* мінімальні круглі кнопки праворуч у стилі google maps */}
+      <div className="pointer-events-auto fixed right-3 top-20 z-20 flex flex-col gap-2.5">
+        {isRotated && (
+          <button
+            type="button"
+            onClick={handleResetNorth}
+            aria-label="Повернути карту на північ"
+            className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-slate-700 shadow-[0_2px_10px_rgba(0,0,0,0.18)] active:scale-95 transition"
+          >
+            <Compass
+              className="h-5 w-5 text-[#ea4335] transition-transform"
+              style={{ transform: `rotate(${-bearing}deg)` }}
+            />
+          </button>
+        )}
 
-        <button
-          type="button"
-          onClick={() => handleZoom(1)}
-          aria-label="Наблизити карту"
-          className="flex h-11 w-11 items-center justify-center rounded-2xl border border-slate-700/80 bg-slate-950/85 text-slate-100 shadow-lg backdrop-blur-md active:scale-95 transition"
-        >
-          <Plus className="h-5 w-5" />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => handleZoom(-1)}
-          aria-label="Віддалити карту"
-          className="flex h-11 w-11 items-center justify-center rounded-2xl border border-slate-700/80 bg-slate-950/85 text-slate-100 shadow-lg backdrop-blur-md active:scale-95 transition"
-        >
-          <Minus className="h-5 w-5" />
-        </button>
-
-        <button
-          type="button"
-          onClick={handleFitView}
-          aria-label="Показати маршрут повністю"
-          className="flex h-11 w-11 items-center justify-center rounded-2xl border border-slate-700/80 bg-slate-950/85 text-slate-100 shadow-lg backdrop-blur-md active:scale-95 transition"
-        >
-          <Maximize2 className="h-4 w-4" />
-        </button>
-
-        <button
-          type="button"
-          onClick={onTogglePickFinishMode}
-          aria-label="Вказати фініш тапом по карті"
-          className={`flex h-11 w-11 items-center justify-center rounded-2xl border shadow-lg backdrop-blur-md active:scale-95 transition ${
-            pickFinishMode
-              ? 'border-amber-400 bg-amber-400 text-slate-950'
-              : 'border-slate-700/80 bg-slate-950/85 text-amber-300'
-          }`}
-        >
-          <Crosshair className="h-5 w-5" />
-        </button>
+        {(origin || destination) && (
+          <button
+            type="button"
+            onClick={handleRecenter}
+            aria-label="Центрувати маршрут"
+            className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-[#1a73e8] shadow-[0_2px_10px_rgba(0,0,0,0.18)] active:scale-95 transition"
+          >
+            <LocateFixed className="h-5 w-5" />
+          </button>
+        )}
       </div>
     </div>
   );

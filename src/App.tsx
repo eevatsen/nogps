@@ -1,28 +1,22 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronUp, Flag, LocateFixed, Navigation } from 'lucide-react';
+import { ChevronUp, LocateFixed, MapPin, X } from 'lucide-react';
 import type { LandmarkCluster, MapPoint, RouteResult, RouteStep, SavedPlace, TravelMode } from './types';
 import { usePoiDatabase } from './hooks/usePoiDatabase';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { triangulateLandmarks } from './lib/triangulate';
 import { fetchRoute } from './lib/routing';
-import {
-  loadRecentPlaces,
-  loadSavedPlaces,
-  pushRecentPlace,
-  removeSavedPlace,
-  upsertSavedPlace,
-} from './lib/storage';
+import { loadRecentPlaces, pushRecentPlace } from './lib/storage';
 import { formatCoords, formatDistance, formatDuration } from './lib/geo';
-import { KyivMap } from './components/KyivMap';
+import { KyivMap, type MapPickMode } from './components/KyivMap';
 import { TopBar } from './components/TopBar';
 import { DestinationPanel } from './components/DestinationPanel';
 import { LandmarksPanel } from './components/LandmarksPanel';
 import { RoutePanel } from './components/RoutePanel';
 
-type ActiveTab = 'landmarks' | 'destination' | 'route';
+type ActiveTab = 'destination' | 'landmarks' | 'route';
 
 export function App() {
-  const { index: poiIndex, count: poiCount, loading: poiLoading, error: poiError } = usePoiDatabase();
+  const { index: poiIndex, loading: poiLoading, error: poiError } = usePoiDatabase();
   const isOnline = useOnlineStatus();
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('destination');
@@ -30,46 +24,50 @@ export function App() {
 
   const [destination, setDestination] = useState<MapPoint | null>(null);
   const [origin, setOrigin] = useState<MapPoint | null>(null);
-  const [pickFinishMode, setPickFinishMode] = useState(false);
+  const [pickMode, setPickMode] = useState<MapPickMode>('none');
+  const [tappedPoint, setTappedPoint] = useState<MapPoint | null>(null);
 
   const [landmarkTags, setLandmarkTags] = useState<string[]>([]);
   const [clusters, setClusters] = useState<LandmarkCluster[]>([]);
   const [missingQueries, setMissingQueries] = useState<string[]>([]);
   const [radiusMeters, setRadiusMeters] = useState(250);
   const [hasSearchedLandmarks, setHasSearchedLandmarks] = useState(false);
-  const [selectedClusterPois, setSelectedClusterPois] = useState<
-    Array<{ name: string; lat: number; lon: number }>
-  >([]);
 
   const [travelMode, setTravelMode] = useState<TravelMode>('driving');
   const [route, setRoute] = useState<RouteResult | null>(null);
   const [routeLoading, setRouteLoading] = useState(false);
   const [focusedStep, setFocusedStep] = useState<RouteStep | null>(null);
 
-  const [savedPlaces, setSavedPlaces] = useState<SavedPlace[]>(() => loadSavedPlaces());
   const [recentPlaces, setRecentPlaces] = useState<SavedPlace[]>(() => loadRecentPlaces());
 
-  // вибір знайденого кластера як поточної позиції "ви тут"
+  // встановлення поточної позиції "ви тут"
+  const applyOrigin = useCallback(
+    (point: MapPoint) => {
+      setOrigin(point);
+      setPickMode('none');
+      setTappedPoint(null);
+      setFocusedStep(null);
+      if (destination) {
+        setActiveTab('route');
+      }
+      setSheetCollapsed(false);
+    },
+    [destination],
+  );
+
+  // вибір знайденого кластера як поточної позиції
   const applyClusterAsOrigin = useCallback(
     (cluster: LandmarkCluster) => {
-      const point: MapPoint = {
+      setClusters([cluster]);
+      applyOrigin({
         name: cluster.pois.map((p) => p.n).join(' + '),
         lat: cluster.lat,
         lon: cluster.lon,
         street: cluster.street || formatCoords(cluster.lat, cluster.lon),
         source: 'cluster',
-      };
-      setOrigin(point);
-      setClusters([cluster]);
-      setSelectedClusterPois(
-        cluster.pois.map((p) => ({ name: p.n, lat: p.la, lon: p.lo })),
-      );
-      setFocusedStep(null);
-      if (destination) {
-        setActiveTab('route');
-      }
+      });
     },
-    [destination],
+    [applyOrigin],
   );
 
   // запуск алгоритму кластеризації орієнтирів
@@ -93,7 +91,6 @@ export function App() {
         applyClusterAsOrigin(result.clusters[0]);
       } else {
         setClusters(result.clusters);
-        setSelectedClusterPois([]);
         if (result.clusters.length === 0) {
           setOrigin(null);
         }
@@ -106,11 +103,12 @@ export function App() {
     runLandmarkSearch(landmarkTags, 500);
   }, [landmarkTags, runLandmarkSearch]);
 
-  // вибір пункту призначення з пошуку або збережених
+  // встановлення пункту призначення
   const handleSelectDestination = useCallback(
     (point: MapPoint) => {
       setDestination(point);
-      setPickFinishMode(false);
+      setPickMode('none');
+      setTappedPoint(null);
       setFocusedStep(null);
       setRecentPlaces(pushRecentPlace(point));
 
@@ -124,19 +122,19 @@ export function App() {
     [origin],
   );
 
-  // вибір фінішу тапом по карті
-  const handlePickFinishOnMap = useCallback(
-    (lat: number, lon: number) => {
-      const point: MapPoint = {
-        name: `Точка на карті`,
-        street: formatCoords(lat, lon),
-        lat,
-        lon,
-        source: 'map',
-      };
-      handleSelectDestination(point);
+  // обробка тапу по карті у режимі вибору старту чи фінішу
+  const handlePickPointOnMap = useCallback(
+    (point: MapPoint) => {
+      if (pickMode === 'origin') {
+        setClusters([]);
+        setLandmarkTags([]);
+        setHasSearchedLandmarks(false);
+        applyOrigin(point);
+      } else if (pickMode === 'destination') {
+        handleSelectDestination(point);
+      }
     },
-    [handleSelectDestination],
+    [pickMode, applyOrigin, handleSelectDestination],
   );
 
   // швидке скидання поточної позиції зі збереженням фінішу
@@ -145,24 +143,12 @@ export function App() {
     setLandmarkTags([]);
     setClusters([]);
     setMissingQueries([]);
-    setSelectedClusterPois([]);
     setHasSearchedLandmarks(false);
     setRadiusMeters(250);
     setRoute(null);
     setFocusedStep(null);
     setActiveTab('landmarks');
     setSheetCollapsed(false);
-  }, []);
-
-  const handleSavePlace = useCallback(
-    (point: MapPoint, slot: 'home' | 'work' | 'favorite') => {
-      setSavedPlaces(upsertSavedPlace(point, slot));
-    },
-    [],
-  );
-
-  const handleRemoveSavedPlace = useCallback((id: string) => {
-    setSavedPlaces(removeSavedPlace(id));
   }, []);
 
   // автоматична побудова маршруту при наявності обох точок
@@ -193,191 +179,216 @@ export function App() {
     return () => controller.abort();
   }, [origin, destination, travelMode, isOnline]);
 
-  // підбираємо нижній відступ карти залежно від стану шторки
   const mapBottomPadding = useMemo(() => {
-    if (sheetCollapsed) return 105;
-    return 340;
+    if (sheetCollapsed) return 96;
+    return 310;
   }, [sheetCollapsed]);
 
   const canShowRouteTab = Boolean(origin && destination);
+  const allPois = poiIndex?.pois ?? [];
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[#090d16]">
+    <div className="relative h-full w-full overflow-hidden bg-[#f8f9fa]">
       <KyivMap
+        pois={allPois}
         origin={origin}
         destination={destination}
         clusters={clusters}
-        activeClusterPois={selectedClusterPois}
         route={route}
         focusedStep={focusedStep}
-        pickFinishMode={pickFinishMode}
+        pickMode={pickMode}
         bottomPadding={mapBottomPadding}
         onSelectCluster={applyClusterAsOrigin}
-        onPickFinishOnMap={handlePickFinishOnMap}
-        onTogglePickFinishMode={() => setPickFinishMode((prev) => !prev)}
+        onPickPoint={handlePickPointOnMap}
+        onTapMapFeature={(point) => setTappedPoint(point)}
       />
 
       <TopBar
         isOnline={isOnline}
-        poiCount={poiCount}
-        poiLoading={poiLoading}
-        destination={destination}
-        pickFinishMode={pickFinishMode}
-        onOpenDestination={() => {
-          setActiveTab('destination');
-          setSheetCollapsed(false);
-        }}
-        onCancelPickFinish={() => setPickFinishMode(false)}
+        pickMode={pickMode}
+        onCancelPick={() => setPickMode('none')}
       />
 
-      {/* нижня панель керування (bottom sheet) під великий палець */}
+      {/* нижня панель у мінімалістичному стилі google maps */}
       <section className="pointer-events-none fixed inset-x-0 bottom-0 z-30 px-2 sm:px-3">
-        <div className="pointer-events-auto mx-auto flex max-w-xl flex-col rounded-t-3xl border border-b-0 border-slate-700/80 bg-[#0c1220]/95 shadow-[0_-12px_40px_rgba(0,0,0,0.65)] backdrop-blur-xl safe-bottom">
-          {/* верхня ручка згортання/розгортання панелі */}
-          <button
-            type="button"
-            onClick={() => setSheetCollapsed((prev) => !prev)}
-            aria-label={sheetCollapsed ? 'Розгорнути панель' : 'Згорнути панель'}
-            className="flex w-full flex-col items-center gap-1 pt-2.5 pb-2"
-          >
-            <span className="h-1.5 w-11 rounded-full bg-slate-600" />
-            {sheetCollapsed && (
-              <div className="flex w-full items-center justify-between px-4 pt-1 text-xs font-semibold text-slate-200">
-                <span className="truncate">
-                  {route
-                    ? `${formatDistance(route.distanceMeters)}${
-                        route.durationSeconds && !route.isOfflineFallback
-                          ? ` • ${formatDuration(route.durationSeconds)}`
-                          : ` • ${route.cardinalDirection}`
-                      }`
-                    : destination
-                      ? `Фініш: ${destination.name}`
-                      : 'Відкрити пошук і орієнтири'}
-                </span>
-                <ChevronUp className="h-4 w-4 shrink-0 text-slate-400" />
+        <div className="mx-auto flex max-w-lg flex-col gap-2">
+          {/* плаваюча картка при тапі по закладу чи довгому тапі по карті */}
+          {tappedPoint && (
+            <div className="pointer-events-auto flex items-center justify-between gap-2 rounded-2xl bg-white px-3.5 py-2.5 shadow-[0_4px_18px_rgba(0,0,0,0.18)]">
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm font-semibold text-[#202124]">
+                  {tappedPoint.name}
+                </div>
+                {tappedPoint.street && (
+                  <div className="truncate text-xs text-[#5f6368]">{tappedPoint.street}</div>
+                )}
               </div>
-            )}
-          </button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClusters([]);
+                    setLandmarkTags([]);
+                    setHasSearchedLandmarks(false);
+                    applyOrigin(tappedPoint);
+                  }}
+                  className="inline-flex h-9 items-center gap-1 rounded-full bg-[#e8f0fe] px-3 text-xs font-semibold text-[#1a73e8] active:scale-95"
+                >
+                  <LocateFixed className="h-3.5 w-3.5" />
+                  <span>Я тут</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectDestination(tappedPoint)}
+                  className="inline-flex h-9 items-center gap-1 rounded-full bg-[#1a73e8] px-3 text-xs font-semibold text-white active:scale-95"
+                >
+                  <MapPin className="h-3.5 w-3.5" />
+                  <span>Сюди</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTappedPoint(null)}
+                  aria-label="Закрити"
+                  className="flex h-8 w-8 items-center justify-center rounded-full text-[#5f6368] hover:bg-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          )}
 
-          {!sheetCollapsed && (
-            <div className="flex max-h-[68dvh] flex-col gap-3 overflow-y-auto px-3.5 pb-3 thin-scroll">
-              {/* вкладки навігації нижньої панелі */}
-              <div className="flex items-center gap-1.5">
-                <div className="grid flex-1 grid-cols-2 gap-1.5 rounded-2xl bg-slate-950/90 p-1 border border-slate-800/90">
+          <div className="pointer-events-auto flex flex-col rounded-t-3xl bg-white shadow-[0_-4px_24px_rgba(0,0,0,0.14)] safe-bottom">
+            {/* ручка згортання/розгортання панелі */}
+            <button
+              type="button"
+              onClick={() => setSheetCollapsed((prev) => !prev)}
+              aria-label={sheetCollapsed ? 'Розгорнути панель' : 'Згорнути панель'}
+              className="flex w-full flex-col items-center gap-1 pt-2.5 pb-2"
+            >
+              <span className="h-1 w-9 rounded-full bg-slate-300" />
+              {sheetCollapsed && (
+                <div className="flex w-full items-center justify-between px-4 pt-1 text-sm font-medium text-[#202124]">
+                  <span className="truncate">
+                    {route
+                      ? `${
+                          route.durationSeconds && !route.isOfflineFallback
+                            ? `${formatDuration(route.durationSeconds)} • `
+                            : ''
+                        }${formatDistance(route.distanceMeters)}`
+                      : destination
+                        ? destination.name
+                        : 'Пошук і маршрут'}
+                  </span>
+                  <ChevronUp className="h-4 w-4 shrink-0 text-[#5f6368]" />
+                </div>
+              )}
+            </button>
+
+            {!sheetCollapsed && (
+              <div className="flex max-h-[64dvh] flex-col gap-3 overflow-y-auto px-4 pb-3 thin-scroll">
+                {/* прості мінімалістичні вкладки */}
+                <div className="grid grid-flow-col auto-cols-fr gap-1 rounded-full bg-[#f1f3f4] p-1">
                   <button
                     type="button"
                     onClick={() => setActiveTab('destination')}
-                    className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl text-xs sm:text-sm font-bold transition ${
+                    className={`min-h-[38px] rounded-full text-sm font-medium transition ${
                       activeTab === 'destination'
-                        ? 'bg-amber-400 text-slate-950 shadow'
-                        : 'text-slate-300 hover:text-white'
+                        ? 'bg-white text-[#1a73e8] shadow-sm'
+                        : 'text-[#5f6368]'
                     }`}
                   >
-                    <Flag className="h-3.5 w-3.5" />
-                    <span>Куди їдемо</span>
+                    Куди
                   </button>
-
                   <button
                     type="button"
                     onClick={() => setActiveTab('landmarks')}
-                    className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl text-xs sm:text-sm font-bold transition ${
+                    className={`min-h-[38px] rounded-full text-sm font-medium transition ${
                       activeTab === 'landmarks'
-                        ? 'bg-emerald-400 text-slate-950 shadow'
-                        : 'text-slate-300 hover:text-white'
+                        ? 'bg-white text-[#1a73e8] shadow-sm'
+                        : 'text-[#5f6368]'
                     }`}
                   >
-                    <LocateFixed className="h-3.5 w-3.5" />
-                    <span>Де я (1–3)</span>
+                    Де я
                   </button>
+                  {canShowRouteTab && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('route')}
+                      className={`min-h-[38px] rounded-full text-sm font-medium transition ${
+                        activeTab === 'route'
+                          ? 'bg-white text-[#1a73e8] shadow-sm'
+                          : 'text-[#5f6368]'
+                      }`}
+                    >
+                      Маршрут
+                    </button>
+                  )}
                 </div>
 
-                {canShowRouteTab && (
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('route')}
-                    className={`flex min-h-[50px] items-center justify-center gap-1.5 rounded-2xl border px-3 text-xs sm:text-sm font-bold transition ${
-                      activeTab === 'route'
-                        ? 'border-sky-400 bg-sky-500 text-slate-950 shadow'
-                        : 'border-slate-700 bg-slate-900 text-sky-300'
-                    }`}
-                  >
-                    <Navigation className="h-4 w-4" />
-                    <span>Маршрут</span>
-                  </button>
+                {poiError && (
+                  <div className="rounded-2xl bg-red-50 px-3 py-2 text-xs text-red-700">
+                    Помилка завантаження бази: {poiError}
+                  </div>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => setSheetCollapsed(true)}
-                  aria-label="Сховати панель"
-                  className="flex h-[50px] w-10 shrink-0 items-center justify-center rounded-2xl border border-slate-800 bg-slate-900/80 text-slate-400"
-                >
-                  <ChevronDown className="h-4 w-4" />
-                </button>
+                {activeTab === 'destination' && (
+                  <DestinationPanel
+                    poiIndex={poiIndex}
+                    isOnline={isOnline}
+                    recentPlaces={recentPlaces}
+                    onSelectDestination={handleSelectDestination}
+                    onStartPickOnMap={() => {
+                      setTappedPoint(null);
+                      setPickMode('destination');
+                      setSheetCollapsed(true);
+                    }}
+                  />
+                )}
+
+                {activeTab === 'landmarks' && (
+                  <LandmarksPanel
+                    tags={landmarkTags}
+                    clusters={clusters}
+                    missingQueries={missingQueries}
+                    radiusMeters={radiusMeters}
+                    hasSearched={hasSearchedLandmarks}
+                    poiLoading={poiLoading}
+                    onTagsChange={(next) => {
+                      setLandmarkTags(next);
+                      if (next.length === 0) {
+                        setClusters([]);
+                        setMissingQueries([]);
+                        setHasSearchedLandmarks(false);
+                      }
+                    }}
+                    onRunSearch={runLandmarkSearch}
+                    onExpandRadius={handleExpandRadius}
+                    onSelectCluster={applyClusterAsOrigin}
+                    onStartPickOnMap={() => {
+                      setTappedPoint(null);
+                      setPickMode('origin');
+                      setSheetCollapsed(true);
+                    }}
+                  />
+                )}
+
+                {activeTab === 'route' && origin && destination && (
+                  <RoutePanel
+                    origin={origin}
+                    destination={destination}
+                    route={route}
+                    routeLoading={routeLoading}
+                    travelMode={travelMode}
+                    activeStepId={focusedStep?.id ?? null}
+                    onChangeMode={setTravelMode}
+                    onSelectStep={(step) => setFocusedStep(step)}
+                    onResetPosition={handleResetPosition}
+                    onChangeDestination={() => setActiveTab('destination')}
+                  />
+                )}
               </div>
-
-              {poiError && (
-                <div className="rounded-2xl border border-rose-500/40 bg-rose-500/15 px-3.5 py-2.5 text-xs text-rose-200">
-                  Помилка завантаження локальної бази: {poiError}
-                </div>
-              )}
-
-              {/* вміст активної вкладки */}
-              {activeTab === 'destination' && (
-                <DestinationPanel
-                  poiIndex={poiIndex}
-                  isOnline={isOnline}
-                  destination={destination}
-                  savedPlaces={savedPlaces}
-                  recentPlaces={recentPlaces}
-                  onSelectDestination={handleSelectDestination}
-                  onStartPickOnMap={() => {
-                    setPickFinishMode(true);
-                    setSheetCollapsed(true);
-                  }}
-                  onSavePlace={handleSavePlace}
-                  onRemoveSavedPlace={handleRemoveSavedPlace}
-                />
-              )}
-
-              {activeTab === 'landmarks' && (
-                <LandmarksPanel
-                  tags={landmarkTags}
-                  clusters={clusters}
-                  missingQueries={missingQueries}
-                  radiusMeters={radiusMeters}
-                  hasSearched={hasSearchedLandmarks}
-                  poiLoading={poiLoading}
-                  onTagsChange={(next) => {
-                    setLandmarkTags(next);
-                    if (next.length === 0) {
-                      setClusters([]);
-                      setMissingQueries([]);
-                      setHasSearchedLandmarks(false);
-                    }
-                  }}
-                  onRunSearch={runLandmarkSearch}
-                  onExpandRadius={handleExpandRadius}
-                  onSelectCluster={applyClusterAsOrigin}
-                />
-              )}
-
-              {activeTab === 'route' && origin && destination && (
-                <RoutePanel
-                  origin={origin}
-                  destination={destination}
-                  route={route}
-                  routeLoading={routeLoading}
-                  travelMode={travelMode}
-                  activeStepId={focusedStep?.id ?? null}
-                  onChangeMode={setTravelMode}
-                  onSelectStep={(step) => setFocusedStep(step)}
-                  onResetPosition={handleResetPosition}
-                  onChangeDestination={() => setActiveTab('destination')}
-                />
-              )}
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </section>
     </div>

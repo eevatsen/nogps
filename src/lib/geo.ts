@@ -90,3 +90,32 @@ export function formatDuration(seconds: number): string {
 export function formatCoords(lat: number, lon: number): string {
   return `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
 }
+
+// азимут напрямку руху вздовж початкової ділянки маршруту (~120 м уперед)
+export function computeRouteHeading(
+  coordinates: [number, number][],
+  fallbackFrom: { lat: number; lon: number },
+  fallbackTo: { lat: number; lon: number },
+): number {
+  if (coordinates.length < 2) {
+    return Math.round(
+      bearingDegrees(fallbackFrom.lat, fallbackFrom.lon, fallbackTo.lat, fallbackTo.lon),
+    );
+  }
+
+  const [startLon, startLat] = coordinates[0];
+  let traveled = 0;
+
+  for (let i = 1; i < coordinates.length; i += 1) {
+    const [prevLon, prevLat] = coordinates[i - 1];
+    const [lon, lat] = coordinates[i];
+    traveled += haversineMeters(prevLat, prevLon, lat, lon);
+    if (traveled >= 120 || i === coordinates.length - 1) {
+      return Math.round(bearingDegrees(startLat, startLon, lat, lon));
+    }
+  }
+
+  return Math.round(
+    bearingDegrees(fallbackFrom.lat, fallbackFrom.lon, fallbackTo.lat, fallbackTo.lon),
+  );
+}
