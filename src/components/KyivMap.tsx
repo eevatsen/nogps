@@ -36,12 +36,13 @@ const POI_CATEGORY_COLORS: Record<string, string> = {
   l: '#00897b',
 };
 
-export type MapPickMode = 'none' | 'origin' | 'destination';
+export type MapPickMode = 'none' | 'origin' | 'destination' | 'waypoint';
 
 interface KyivMapProps {
   pois: PoiRecord[];
   origin: MapPoint | null;
   destination: MapPoint | null;
+  waypoints: MapPoint[];
   tappedPoint: MapPoint | null;
   clusters: LandmarkCluster[];
   routes: RouteResult[];
@@ -104,6 +105,16 @@ function createTappedMarkerEl(): HTMLDivElement {
   const root = document.createElement('div');
   root.className =
     'h-4 w-4 rounded-full bg-[#3c4043] border-[3px] border-white shadow-[0_2px_8px_rgba(0,0,0,0.35)] pointer-events-none';
+  return root;
+}
+
+// маркер проміжної точки маршруту у стилі google maps
+function createWaypointMarkerEl(index: number, label: string): HTMLDivElement {
+  const root = document.createElement('div');
+  root.title = label;
+  root.className =
+    'flex h-6 w-6 items-center justify-center rounded-full bg-white text-[11px] font-bold text-[#1a73e8] border-[2.5px] border-[#1a73e8] shadow-[0_2px_6px_rgba(0,0,0,0.28)] pointer-events-none';
+  root.textContent = String(index + 1);
   return root;
 }
 
@@ -337,6 +348,7 @@ export function KyivMap({
   pois,
   origin,
   destination,
+  waypoints,
   tappedPoint,
   clusters,
   routes,
@@ -356,6 +368,7 @@ export function KyivMap({
 
   const originMarkerRef = useRef<maplibregl.Marker | null>(null);
   const destMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const waypointMarkersRef = useRef<maplibregl.Marker[]>([]);
   const tappedMarkerRef = useRef<maplibregl.Marker | null>(null);
   const stepMarkerRef = useRef<maplibregl.Marker | null>(null);
   const clusterMarkersRef = useRef<maplibregl.Marker[]>([]);
@@ -500,6 +513,7 @@ export function KyivMap({
     return () => {
       originMarkerRef.current?.remove();
       destMarkerRef.current?.remove();
+      waypointMarkersRef.current.forEach((m) => m.remove());
       tappedMarkerRef.current?.remove();
       stepMarkerRef.current?.remove();
       clusterMarkersRef.current.forEach((m) => m.remove());
@@ -540,6 +554,25 @@ export function KyivMap({
       .setLngLat([tappedPoint.lon, tappedPoint.lat])
       .addTo(map);
   }, [tappedPoint]);
+
+  // маркери проміжних точок маршруту (1, 2, 3...)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    waypointMarkersRef.current.forEach((m) => m.remove());
+    waypointMarkersRef.current = [];
+
+    waypoints.forEach((wp, idx) => {
+      const marker = new maplibregl.Marker({
+        element: createWaypointMarkerEl(idx, wp.name),
+        anchor: 'center',
+      })
+        .setLngLat([wp.lon, wp.lat])
+        .addTo(map);
+      waypointMarkersRef.current.push(marker);
+    });
+  }, [waypoints]);
 
   // маркер "ви тут" і плавне переведення карти на обрану точку старту
   useEffect(() => {
@@ -691,7 +724,8 @@ export function KyivMap({
       return;
     }
 
-    const routeKey = `${curOrigin.lat.toFixed(5)},${curOrigin.lon.toFixed(5)}->${curDest.lat.toFixed(5)},${curDest.lon.toFixed(5)}#${selectedRoute.id}`;
+    const wpKey = waypoints.map((w) => `${w.lat.toFixed(4)},${w.lon.toFixed(4)}`).join(';');
+    const routeKey = `${curOrigin.lat.toFixed(5)},${curOrigin.lon.toFixed(5)}->${wpKey}->${curDest.lat.toFixed(5)},${curDest.lon.toFixed(5)}#${selectedRoute.id}`;
     if (routeKey === lastOrientedRouteKeyRef.current) return;
     lastOrientedRouteKeyRef.current = routeKey;
 
@@ -708,7 +742,7 @@ export function KyivMap({
         duration: 450,
       });
     }
-  }, [routes, selectedRouteId, selectedRoute]);
+  }, [routes, selectedRouteId, selectedRoute, waypoints]);
 
   // плавний перехід до конкретного повороту при тапі у списку кроків
   useEffect(() => {

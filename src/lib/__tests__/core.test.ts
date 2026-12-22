@@ -193,6 +193,22 @@ describe('геометрія та маршрути', () => {
     expect(described[1].summary).toBe('Міст Патона і Ocean Plaza');
     expect(extractNotablePois(new PoiIndex(rawPois).pois).length).toBeGreaterThan(200);
   });
+
+  it('знаходить київські мости офлайн і будує офлайн-маршрут через проміжні точки', () => {
+    const idx = new PoiIndex(rawPois);
+    const bridgeResults = idx.searchDestinations('Північний міст', 5);
+    expect(bridgeResults.length).toBeGreaterThan(0);
+    expect(bridgeResults[0].name).toBe('Північний міст');
+
+    const offlineVia = buildOfflineRoute(
+      { name: 'Старт', lat: 50.51, lon: 30.6 },
+      { name: 'Фініш', lat: 50.45, lon: 30.52 },
+      'driving',
+      [{ name: 'Північний міст', lat: 50.4907, lon: 30.5356 }],
+    );
+    expect(offlineVia.geometry.coordinates).toHaveLength(3);
+    expect(offlineVia.summary).toContain('Північний міст');
+  });
 });
 
 describe('пошук та кластеризація по реальній базі києва', () => {

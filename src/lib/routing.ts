@@ -1,5 +1,6 @@
 import type { MapPoint, RouteResult, RouteStep, TravelMode } from '../types';
 import { bearingDegrees, bearingToUkrainian, haversineMeters } from './geo';
+import { KYIV_BRIDGES } from './kyivBridges';
 import { describeRoutes, type NotablePoi } from './routeSummary';
 
 interface OsrmManeuver {
@@ -43,16 +44,6 @@ const OSRM_BASES: Record<TravelMode, string[]> = {
   ],
   foot: ['https://routing.openstreetmap.de/routed-foot/route/v1/foot'],
 };
-
-// основні автомобільні мости через дніпро у києві для підбору альтернатив
-const KYIV_BRIDGES: Array<{ name: string; lat: number; lon: number }> = [
-  { name: 'Північний міст', lat: 50.4907, lon: 30.5356 },
-  { name: 'Подільський міст', lat: 50.4728, lon: 30.5396 },
-  { name: 'Міст Метро', lat: 50.443, lon: 30.5642 },
-  { name: 'Міст Патона', lat: 50.4272, lon: 30.5829 },
-  { name: 'Дарницький міст', lat: 50.415, lon: 30.5914 },
-  { name: 'Південний міст', lat: 50.3949, lon: 30.5891 },
-];
 
 // наближена довгота русла дніпра в межах києва для визначення берегів
 function dniproLonAtLat(lat: number): number {
@@ -132,37 +123,57 @@ export function formatOsrmStepInstruction(step: OsrmStep, mode: TravelMode): str
   }
 }
 
-// конвертуємо сиру відповідь osrm (включно з 2-сегментними через via-точку) у RouteResult
+// конвертуємо сиру відповідь osrm у RouteResult (з підтримкою проміжних точок)
 function parseOsrmRoute(
   raw: OsrmRawRoute,
   id: string,
   mode: TravelMode,
   deg: number,
+  userWaypoints: MapPoint[] = [],
 ): RouteResult {
-  const allSteps: OsrmStep[] = [];
+  const steps: RouteStep[] = [];
+  let stepCounter = 0;
+
   raw.legs.forEach((leg, legIdx) => {
     const isLastLeg = legIdx === raw.legs.length - 1;
     const isFirstLeg = legIdx === 0;
+    const waypointAtLegEnd = userWaypoints[legIdx];
+
     for (const s of leg.steps) {
-      // пропускаємо штучні arrive/depart на проміжній via-точці
-      if (!isLastLeg && s.maneuver.type === 'arrive') continue;
       if (!isFirstLeg && s.maneuver.type === 'depart') continue;
-      allSteps.push(s);
+
+      if (!isLastLeg && s.maneuver.type === 'arrive') {
+        // для явно заданої користувачем проміжної точки додаємо зрозумілу позначку у кроках
+        if (waypointAtLegEnd) {
+          steps.push({
+            id: `${id}-step-${stepCounter++}`,
+            instruction: `Через точку: ${waypointAtLegEnd.name}`,
+            street: waypointAtLegEnd.street || '',
+            distanceMeters: 0,
+            durationSeconds: 0,
+            maneuverType: 'waypoint',
+            location: [waypointAtLegEnd.lon, waypointAtLegEnd.lat],
+          });
+        }
+        continue;
+      }
+
+      if (s.distance < 5 && s.maneuver.type !== 'arrive' && stepCounter > 0) {
+        continue;
+      }
+
+      steps.push({
+        id: `${id}-step-${stepCounter++}`,
+        instruction: formatOsrmStepInstruction(s, mode),
+        street: s.name?.trim() || '',
+        distanceMeters: s.distance,
+        durationSeconds: s.duration,
+        maneuverType: s.maneuver.type,
+        modifier: s.maneuver.modifier,
+        location: s.maneuver.location,
+      });
     }
   });
-
-  const steps: RouteStep[] = allSteps
-    .filter((s, idx) => s.distance >= 5 || s.maneuver.type === 'arrive' || idx === 0)
-    .map((s, idx) => ({
-      id: `${id}-step-${idx}`,
-      instruction: formatOsrmStepInstruction(s, mode),
-      street: s.name?.trim() || '',
-      distanceMeters: s.distance,
-      durationSeconds: s.duration,
-      maneuverType: s.maneuver.type,
-      modifier: s.maneuver.modifier,
-      location: s.maneuver.location,
-    }));
 
   const osrmSummary = raw.legs
     .map((l) => l.summary?.trim())
@@ -260,7 +271,7 @@ async function queryOsrmOnce(
   }
 }
 
-// будуємо проміжні via-точки для пошуку реальних альтернатив (мости дніпра або сусідні магістралі)
+// будуємо проміжні via-точки для пошуку альтернатив, коли користувач не задав власних
 function buildAlternativeViaPoints(
   from: MapPoint,
   to: MapPoint,
@@ -292,7 +303,7 @@ function buildAlternativeViaPoints(
   const dLon = to.lon - from.lon;
   const scale = Math.min(0.24, Math.max(0.14, 1800 / directDist));
   const cosLat = Math.cos(midLat * (Math.PI / 180));
-  const perpLat = (-dLon * cosLat) * scale;
+  const perpLat = -dLon * cosLat * scale;
   const perpLon = (dLat / cosLat) * scale;
 
   return [
@@ -301,55 +312,70 @@ function buildAlternativeViaPoints(
   ];
 }
 
-// формуємо офлайн-фолбек у вигляді прямої лінії та азимута
+// формуємо офлайн-фолбек у вигляді ламаної прямої (включно з проміжними точками)
 export function buildOfflineRoute(
   from: MapPoint,
   to: MapPoint,
   mode: TravelMode,
+  waypoints: MapPoint[] = [],
 ): RouteResult {
-  const dist = haversineMeters(from.lat, from.lon, to.lat, to.lon);
-  const deg = Math.round(bearingDegrees(from.lat, from.lon, to.lat, to.lon));
+  const chain = [from, ...waypoints, to];
+  let totalDist = 0;
+  for (let i = 1; i < chain.length; i += 1) {
+    totalDist += haversineMeters(chain[i - 1].lat, chain[i - 1].lon, chain[i].lat, chain[i].lon);
+  }
+
+  const firstTarget = waypoints[0] ?? to;
+  const deg = Math.round(bearingDegrees(from.lat, from.lon, firstTarget.lat, firstTarget.lon));
   const cardinal = bearingToUkrainian(deg);
+
+  const summary =
+    waypoints.length > 0
+      ? `Через ${waypoints.map((w) => w.name).join(' і ')} (пряма)`
+      : `Пряма лінія (${cardinal})`;
+
   return {
     id: 'route-offline',
     mode,
     isOfflineFallback: true,
-    distanceMeters: dist,
+    distanceMeters: totalDist,
     bearingDegrees: deg,
     cardinalDirection: cardinal,
-    summary: `Пряма лінія (${cardinal})`,
+    summary,
     geometry: {
       type: 'LineString',
-      coordinates: [
-        [from.lon, from.lat],
-        [to.lon, to.lat],
-      ],
+      coordinates: chain.map((p) => [p.lon, p.lat]),
     },
     steps: [],
   };
 }
 
-// побудова 1-3 альтернативних маршрутів через osrm із простими українськими описами
+// побудова маршруту (або 1-3 альтернатив) із підтримкою заданих проміжних точок
 export async function fetchRoutes(
   from: MapPoint,
   to: MapPoint,
   mode: TravelMode,
   notablePois: NotablePoi[],
+  waypoints: MapPoint[] = [],
   signal?: AbortSignal,
 ): Promise<RouteResult[]> {
   if (!navigator.onLine) {
-    return [buildOfflineRoute(from, to, mode)];
+    return [buildOfflineRoute(from, to, mode, waypoints)];
   }
 
-  const startCoord = `${from.lon.toFixed(6)},${from.lat.toFixed(6)}`;
-  const endCoord = `${to.lon.toFixed(6)},${to.lat.toFixed(6)}`;
-  const deg = Math.round(bearingDegrees(from.lat, from.lon, to.lat, to.lon));
+  const chain = [from, ...waypoints, to];
+  const coordsPath = chain
+    .map((p) => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`)
+    .join(';');
+  const firstTarget = waypoints[0] ?? to;
+  const deg = Math.round(bearingDegrees(from.lat, from.lon, firstTarget.lat, firstTarget.lon));
 
   let workingBase: string | null = null;
   let initialRaw: OsrmRawRoute[] | null = null;
+  const requestAlternatives = waypoints.length === 0 ? 3 : 1;
 
   for (const base of OSRM_BASES[mode]) {
-    const res = await queryOsrmOnce(base, `${startCoord};${endCoord}`, 3, signal);
+    const res = await queryOsrmOnce(base, coordsPath, requestAlternatives, signal);
     if (res && res.length > 0) {
       workingBase = base;
       initialRaw = res;
@@ -358,16 +384,28 @@ export async function fetchRoutes(
   }
 
   if (!workingBase || !initialRaw) {
-    return [buildOfflineRoute(from, to, mode)];
+    return [buildOfflineRoute(from, to, mode, waypoints)];
   }
 
   const parsedRoutes: RouteResult[] = initialRaw.map((raw, i) =>
-    parseOsrmRoute(raw, `route-${i}`, mode, deg),
+    parseOsrmRoute(raw, `route-${i}`, mode, deg, waypoints),
   );
 
-  // якщо osrm повернув менше 2 варіантів, паралельно шукаємо реальні об'їзди через мости чи сусідні вулиці
+  // коли є задані користувачем проміжні точки — чітко описуємо маршрут через них
+  if (waypoints.length > 0) {
+    const waypointLabel = waypoints.map((w) => w.name).slice(0, 3).join(' і ');
+    return parsedRoutes.map((route) => ({
+      ...route,
+      summary: `Через ${waypointLabel}`,
+    }));
+  }
+
+  // коли проміжних точок немає і osrm повернув менше 2 варіантів — шукаємо реальні альтернативи
   if (parsedRoutes.length < 2) {
+    const startCoord = `${from.lon.toFixed(6)},${from.lat.toFixed(6)}`;
+    const endCoord = `${to.lon.toFixed(6)},${to.lat.toFixed(6)}`;
     const viaPoints = buildAlternativeViaPoints(from, to, parsedRoutes[0], mode);
+
     if (viaPoints.length > 0) {
       const altResponses = await Promise.all(
         viaPoints.map((via) =>
@@ -386,7 +424,6 @@ export async function fetchRoutes(
       altResponses.forEach((rawList, idx) => {
         const raw = rawList?.[0];
         if (!raw) return;
-        // відкидаємо надто довгі або безглузді об'їзди
         if (raw.duration > bestDuration * 1.55 || raw.distance > bestDistance * 1.55) {
           return;
         }
@@ -398,7 +435,6 @@ export async function fetchRoutes(
     }
   }
 
-  // сортуємо за часом і залишаємо до 3 найкращих варіантів
   parsedRoutes.sort(
     (a, b) =>
       (a.durationSeconds ?? Infinity) - (b.durationSeconds ?? Infinity) ||

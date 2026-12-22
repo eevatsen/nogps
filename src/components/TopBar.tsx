@@ -12,6 +12,20 @@ export function TopBar({ isOnline, pickMode, onCancelPick }: TopBarProps) {
     return null;
   }
 
+  const pickLabel =
+    pickMode === 'origin'
+      ? 'Торкніться карти, де ви зараз'
+      : pickMode === 'waypoint'
+        ? 'Торкніться карти — точка через яку їхати'
+        : 'Торкніться карти для вибору фінішу';
+
+  const pickColor =
+    pickMode === 'origin'
+      ? 'text-[#1a73e8]'
+      : pickMode === 'waypoint'
+        ? 'text-[#188038]'
+        : 'text-[#ea4335]';
+
   return (
     <header className="pointer-events-none fixed inset-x-0 top-0 z-20 px-3 safe-top">
       <div className="mx-auto flex max-w-lg flex-col items-center gap-2">
@@ -25,16 +39,8 @@ export function TopBar({ isOnline, pickMode, onCancelPick }: TopBarProps) {
         {pickMode !== 'none' && (
           <div className="pointer-events-auto flex w-full items-center justify-between gap-2 rounded-full bg-white px-4 py-2.5 text-slate-800 shadow-[0_4px_16px_rgba(0,0,0,0.18)]">
             <div className="flex items-center gap-2 text-sm font-medium">
-              <Crosshair
-                className={`h-4 w-4 shrink-0 ${
-                  pickMode === 'origin' ? 'text-[#1a73e8]' : 'text-[#ea4335]'
-                }`}
-              />
-              <span>
-                {pickMode === 'origin'
-                  ? 'Торкніться карти, де ви зараз'
-                  : 'Торкніться карти для вибору фінішу'}
-              </span>
+              <Crosshair className={`h-4 w-4 shrink-0 ${pickColor}`} />
+              <span>{pickLabel}</span>
             </div>
             <button
               type="button"

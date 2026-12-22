@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronUp, LocateFixed, MapPin, X } from 'lucide-react';
+import { ChevronUp, LocateFixed, MapPin, Plus, X } from 'lucide-react';
 import type { LandmarkCluster, MapPoint, RouteResult, RouteStep, SavedPlace, TravelMode } from './types';
 import { usePoiDatabase } from './hooks/usePoiDatabase';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
@@ -38,6 +38,7 @@ export function App() {
 
   const [destination, setDestination] = useState<MapPoint | null>(null);
   const [origin, setOrigin] = useState<MapPoint | null>(null);
+  const [waypoints, setWaypoints] = useState<MapPoint[]>([]);
   const [pickMode, setPickMode] = useState<MapPickMode>('none');
   const [tappedPoint, setTappedPoint] = useState<MapPoint | null>(null);
 
@@ -278,7 +279,33 @@ export function App() {
     [origin],
   );
 
-  // обробка тапу по карті у режимі вибору старту чи фінішу
+  // додавання проміжної точки маршруту (до 5 точок)
+  const handleAddWaypoint = useCallback((point: MapPoint) => {
+    setWaypoints((prev) => (prev.length >= 5 ? prev : [...prev, point]));
+    setPickMode('none');
+    setTappedPoint(null);
+    setFocusedStep(null);
+    setActiveTab('route');
+    setSheetCollapsed(false);
+  }, []);
+
+  const handleRemoveWaypoint = useCallback((index: number) => {
+    setWaypoints((prev) => prev.filter((_, i) => i !== index));
+    setFocusedStep(null);
+  }, []);
+
+  const handleMoveWaypoint = useCallback((index: number, direction: -1 | 1) => {
+    setWaypoints((prev) => {
+      const nextIndex = index + direction;
+      if (nextIndex < 0 || nextIndex >= prev.length) return prev;
+      const copy = [...prev];
+      [copy[index], copy[nextIndex]] = [copy[nextIndex], copy[index]];
+      return copy;
+    });
+    setFocusedStep(null);
+  }, []);
+
+  // обробка тапу по карті у режимі вибору старту, фінішу чи проміжної точки
   const handlePickPointOnMap = useCallback(
     (point: MapPoint) => {
       if (pickMode === 'origin') {
@@ -288,9 +315,11 @@ export function App() {
         applyOrigin(point);
       } else if (pickMode === 'destination') {
         handleSelectDestination(point);
+      } else if (pickMode === 'waypoint') {
+        handleAddWaypoint(point);
       }
     },
-    [pickMode, applyOrigin, handleSelectDestination],
+    [pickMode, applyOrigin, handleSelectDestination, handleAddWaypoint],
   );
 
   // вибір іншого альтернативного маршруту зі списку або по кліку на лінію
@@ -327,7 +356,14 @@ export function App() {
     setRouteLoading(true);
     setFocusedStep(null);
 
-    fetchRoutes(origin, destination, travelMode, notablePoisRef.current, controller.signal)
+    fetchRoutes(
+      origin,
+      destination,
+      travelMode,
+      notablePoisRef.current,
+      waypoints,
+      controller.signal,
+    )
       .then((res) => {
         setRoutes(res);
         setSelectedRouteId(res[0]?.id ?? null);
@@ -342,7 +378,7 @@ export function App() {
       });
 
     return () => controller.abort();
-  }, [origin, destination, travelMode, isOnline]);
+  }, [origin, destination, waypoints, travelMode, isOnline]);
 
   const mapBottomPadding = useMemo(() => {
     if (sheetCollapsed) return 96;
@@ -357,6 +393,7 @@ export function App() {
         pois={allPois}
         origin={origin}
         destination={destination}
+        waypoints={waypoints}
         tappedPoint={tappedPoint}
         clusters={clusters}
         routes={routes}
@@ -404,6 +441,16 @@ export function App() {
                   <LocateFixed className="h-3.5 w-3.5" />
                   <span>Я тут</span>
                 </button>
+                {origin && destination && waypoints.length < 5 && (
+                  <button
+                    type="button"
+                    onClick={() => handleAddWaypoint(tappedPoint)}
+                    className="inline-flex h-9 items-center gap-1 rounded-full bg-emerald-50 px-3 text-xs font-semibold text-[#188038] active:scale-95"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Через</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handleSelectDestination(tappedPoint)}
@@ -572,8 +619,11 @@ export function App() {
 
                 {activeTab === 'route' && origin && destination && (
                   <RoutePanel
+                    poiIndex={poiIndex}
+                    isOnline={isOnline}
                     origin={origin}
                     destination={destination}
+                    waypoints={waypoints}
                     routes={routes}
                     selectedRouteId={selectedRouteId}
                     routeLoading={routeLoading}
@@ -582,6 +632,14 @@ export function App() {
                     onSelectRoute={handleSelectRoute}
                     onChangeMode={setTravelMode}
                     onSelectStep={(step) => setFocusedStep(step)}
+                    onAddWaypoint={handleAddWaypoint}
+                    onRemoveWaypoint={handleRemoveWaypoint}
+                    onMoveWaypoint={handleMoveWaypoint}
+                    onStartPickWaypointOnMap={() => {
+                      setTappedPoint(null);
+                      setPickMode('waypoint');
+                      setSheetCollapsed(true);
+                    }}
                     onResetPosition={handleResetPosition}
                     onChangeDestination={() => setActiveTab('destination')}
                   />

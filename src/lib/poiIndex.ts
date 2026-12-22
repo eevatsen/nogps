@@ -1,5 +1,6 @@
 import Fuse from 'fuse.js';
 import type { DestinationCandidate, PoiCategory, PoiRecord, RawPoi } from '../types';
+import { KYIV_BRIDGE_POIS } from './kyivBridges';
 import {
   expandQueryVariants,
   normalizeText,
@@ -43,7 +44,8 @@ export class PoiIndex {
   private readonly groupFuse: Fuse<PoiGroup>;
 
   constructor(rawPois: RawPoi[]) {
-    this.pois = rawPois.map((raw, id) => {
+    const combinedRaw = [...KYIV_BRIDGE_POIS, ...rawPois];
+    this.pois = combinedRaw.map((raw, id) => {
       const normName = normalizeText(raw.n);
       const normBrand = raw.b ? normalizeText(raw.b) : '';
       const normStreet = raw.st ? normalizeText(raw.st) : '';
