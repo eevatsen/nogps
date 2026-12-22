@@ -212,7 +212,7 @@ function syncRouteLayers(map: maplibregl.Map, route: RouteResult | null) {
     });
   }
 
-  // розміщуємо лінію маршруту під підписами орієнтирів, щоб текст залишався читабельним
+  // розміщуємо лінію маршруту під підписами орієнтирів
   const beforeId = map.getLayer(POI_LAYER_SPECS[0].id) ? POI_LAYER_SPECS[0].id : undefined;
 
   if (!map.getLayer(ROUTE_CASING_LAYER_ID)) {
@@ -266,6 +266,12 @@ function syncRouteLayers(map: maplibregl.Map, route: RouteResult | null) {
   }
 }
 
+// мінімальна різниця між двома кутами азимута у градусах
+function angleDelta(a: number, b: number): number {
+  const diff = Math.abs((a - b) % 360);
+  return diff > 180 ? 360 - diff : diff;
+}
+
 export function KyivMap({
   pois,
   origin,
@@ -289,6 +295,15 @@ export function KyivMap({
   const stepMarkerRef = useRef<maplibregl.Marker | null>(null);
   const clusterMarkersRef = useRef<maplibregl.Marker[]>([]);
 
+  // зберігаємо останні оброблені ключі, щоб не дьоргати камеру без потреби
+  const bottomPaddingRef = useRef(bottomPadding);
+  bottomPaddingRef.current = bottomPadding;
+  const lastOriginKeyRef = useRef<string | null>(null);
+  const lastDestKeyRef = useRef<string | null>(null);
+  const lastClustersKeyRef = useRef<string>('');
+  const lastRoutePairRef = useRef<string | null>(null);
+  const recenterToggleRef = useRef<'origin' | 'overview'>('origin');
+
   const poisGeoJson = useMemo(() => buildPoisGeoJson(pois), [pois]);
   const poisGeoJsonRef = useRef(poisGeoJson);
   poisGeoJsonRef.current = poisGeoJson;
@@ -303,6 +318,10 @@ export function KyivMap({
   onSelectClusterRef.current = onSelectCluster;
   const routeRef = useRef(route);
   routeRef.current = route;
+  const originRef = useRef(origin);
+  originRef.current = origin;
+  const destinationRef = useRef(destination);
+  destinationRef.current = destination;
 
   const [bearing, setBearing] = useState(0);
 
@@ -344,7 +363,7 @@ export function KyivMap({
       setBearing(map.getBearing());
     });
 
-    // витягуємо назву закладу, якщо користувач тапнув прямо по підпису на карті
+    // витягуємо назву закладу, якщо користувач тапнув по підпису на карті
     const extractPointFromEvent = (e: maplibregl.MapMouseEvent): MapPoint => {
       const existingPoiLayers = POI_LAYER_IDS.filter((id) => Boolean(map.getLayer(id)));
       const hits =
@@ -375,13 +394,11 @@ export function KyivMap({
         onPickPointRef.current(point);
         return;
       }
-      // поза режимом вибору тап по підпису закладу пропонує поставити старт або фініш
       if (point.source === 'poi') {
         onTapMapFeatureRef.current(point);
       }
     });
 
-    // довгий тап або пкм відкриває вибір "я тут" / "сюди" у будь-якій точці карти
     map.on('contextmenu', (e) => {
       e.preventDefault();
       onTapMapFeatureRef.current(extractPointFromEvent(e));
@@ -414,7 +431,7 @@ export function KyivMap({
     canvas.style.cursor = pickMode !== 'none' ? 'crosshair' : '';
   }, [pickMode]);
 
-  // маркер "ви тут"
+  // маркер "ви тут" і плавне переведення карти на обрану точку старту
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -422,7 +439,10 @@ export function KyivMap({
     originMarkerRef.current?.remove();
     originMarkerRef.current = null;
 
-    if (!origin) return;
+    if (!origin) {
+      lastOriginKeyRef.current = null;
+      return;
+    }
 
     originMarkerRef.current = new maplibregl.Marker({
       element: createOriginMarkerEl(),
@@ -431,19 +451,26 @@ export function KyivMap({
       .setLngLat([origin.lon, origin.lat])
       .addTo(map);
 
-    if (!destination) {
-      map.flyTo({
-        center: [origin.lon, origin.lat],
-        zoom: Math.max(map.getZoom(), 15.2),
-        bearing: 0,
-        pitch: 0,
-        padding: { top: 64, right: 32, bottom: bottomPadding, left: 32 },
-        duration: 850,
-      });
-    }
-  }, [origin, destination, bottomPadding]);
+    const originKey = `${origin.lat.toFixed(5)},${origin.lon.toFixed(5)}`;
+    if (originKey === lastOriginKeyRef.current) return;
+    lastOriginKeyRef.current = originKey;
 
-  // маркер фінішу
+    const dest = destinationRef.current;
+    const nextBearing = dest
+      ? Math.round(bearingDegrees(origin.lat, origin.lon, dest.lat, dest.lon))
+      : map.getBearing();
+
+    map.easeTo({
+      center: [origin.lon, origin.lat],
+      zoom: Math.max(map.getZoom(), 15.2),
+      bearing: nextBearing,
+      pitch: dest ? 22 : 0,
+      padding: { top: 64, right: 32, bottom: bottomPaddingRef.current, left: 32 },
+      duration: 550,
+    });
+  }, [origin]);
+
+  // маркер фінішу — пересуваємо камеру лише якщо фініш обрано з пошуку і старт ще не заданий
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -451,7 +478,10 @@ export function KyivMap({
     destMarkerRef.current?.remove();
     destMarkerRef.current = null;
 
-    if (!destination) return;
+    if (!destination) {
+      lastDestKeyRef.current = null;
+      return;
+    }
 
     destMarkerRef.current = new maplibregl.Marker({
       element: createDestinationMarkerEl(),
@@ -460,17 +490,33 @@ export function KyivMap({
       .setLngLat([destination.lon, destination.lat])
       .addTo(map);
 
-    if (!origin) {
-      map.flyTo({
+    const destKey = `${destination.lat.toFixed(5)},${destination.lon.toFixed(5)}`;
+    if (destKey === lastDestKeyRef.current) return;
+    lastDestKeyRef.current = destKey;
+
+    const curOrigin = originRef.current;
+    if (curOrigin) {
+      // якщо старт уже є, просто спокійно розвертаємо камеру на точці старту в напрямку фінішу
+      const nextBearing = Math.round(
+        bearingDegrees(curOrigin.lat, curOrigin.lon, destination.lat, destination.lon),
+      );
+      map.easeTo({
+        center: [curOrigin.lon, curOrigin.lat],
+        bearing: nextBearing,
+        pitch: 22,
+        padding: { top: 64, right: 32, bottom: bottomPaddingRef.current, left: 32 },
+        duration: 550,
+      });
+    } else if (destination.source !== 'map') {
+      // якщо фініш обрано з пошуку — плавно показуємо його; якщо тапом по карті — лишаємо карту на місці
+      map.easeTo({
         center: [destination.lon, destination.lat],
         zoom: Math.max(map.getZoom(), 14.5),
-        bearing: 0,
-        pitch: 0,
-        padding: { top: 64, right: 32, bottom: bottomPadding, left: 32 },
-        duration: 800,
+        padding: { top: 64, right: 32, bottom: bottomPaddingRef.current, left: 32 },
+        duration: 550,
       });
     }
-  }, [destination, origin, bottomPadding]);
+  }, [destination]);
 
   // пронумеровані маркери кандидатів, коли знайдено кілька кластерів
   useEffect(() => {
@@ -480,7 +526,10 @@ export function KyivMap({
     clusterMarkersRef.current.forEach((m) => m.remove());
     clusterMarkersRef.current = [];
 
-    if (clusters.length <= 1) return;
+    if (clusters.length <= 1) {
+      lastClustersKeyRef.current = '';
+      return;
+    }
 
     const bounds = new maplibregl.LngLatBounds();
 
@@ -507,49 +556,54 @@ export function KyivMap({
       }
     });
 
-    if (!bounds.isEmpty()) {
+    const clustersKey = clusters.map((c) => c.id).join('|');
+    if (clustersKey !== lastClustersKeyRef.current && !bounds.isEmpty()) {
+      lastClustersKeyRef.current = clustersKey;
       map.fitBounds(bounds, {
         bearing: 0,
         pitch: 0,
-        padding: { top: 76, right: 48, bottom: bottomPadding + 20, left: 48 },
+        padding: { top: 76, right: 48, bottom: bottomPaddingRef.current + 16, left: 48 },
         maxZoom: 14.5,
-        duration: 800,
+        duration: 550,
       });
     }
-  }, [clusters, bottomPadding]);
+  }, [clusters]);
 
-  // лінія маршруту і автоматичний поворот карти в напрямку руху
+  // оновлюємо лінію маршруту; камеру лише м'яко підвертаємо по дорозі один раз для нової пари точок
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     syncRouteLayers(map, route);
 
-    if (!route || !origin || !destination || route.geometry.coordinates.length < 2) return;
+    const curOrigin = originRef.current;
+    const curDest = destinationRef.current;
+    if (!route || !curOrigin || !curDest || route.geometry.coordinates.length < 2) {
+      if (!curOrigin || !curDest) lastRoutePairRef.current = null;
+      return;
+    }
+
+    const pairKey = `${curOrigin.lat.toFixed(5)},${curOrigin.lon.toFixed(5)}->${curDest.lat.toFixed(5)},${curDest.lon.toFixed(5)}`;
+    if (pairKey === lastRoutePairRef.current) return;
+    lastRoutePairRef.current = pairKey;
 
     const travelBearing = computeRouteHeading(
       route.geometry.coordinates,
-      origin,
-      destination,
+      curOrigin,
+      curDest,
     );
 
-    const bounds = new maplibregl.LngLatBounds();
-    for (const coord of route.geometry.coordinates) {
-      bounds.extend(coord);
-    }
-
-    if (!bounds.isEmpty()) {
-      map.fitBounds(bounds, {
+    // підправляємо лише кут, якщо дорога відхиляється від попереднього азимута
+    if (angleDelta(map.getBearing(), travelBearing) > 15) {
+      map.easeTo({
         bearing: travelBearing,
-        pitch: 24,
-        padding: { top: 76, right: 48, bottom: bottomPadding + 24, left: 48 },
-        maxZoom: 16,
-        duration: 900,
+        pitch: 22,
+        duration: 450,
       });
     }
-  }, [route, origin, destination, bottomPadding]);
+  }, [route]);
 
-  // переліт до конкретного повороту з орієнтацією по маршруту
+  // плавний перехід до конкретного повороту при тапі у списку кроків
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -567,65 +621,86 @@ export function KyivMap({
       .addTo(map);
 
     let stepBearing = map.getBearing();
-    if (route && destination) {
-      const idx = route.steps.findIndex((s) => s.id === focusedStep.id);
+    const curRoute = routeRef.current;
+    const curDest = destinationRef.current;
+    if (curRoute && curDest) {
+      const idx = curRoute.steps.findIndex((s) => s.id === focusedStep.id);
       const nextLoc =
-        idx >= 0 && idx < route.steps.length - 1
-          ? route.steps[idx + 1].location
-          : ([destination.lon, destination.lat] as [number, number]);
+        idx >= 0 && idx < curRoute.steps.length - 1
+          ? curRoute.steps[idx + 1].location
+          : ([curDest.lon, curDest.lat] as [number, number]);
       stepBearing = Math.round(
         bearingDegrees(focusedStep.location[1], focusedStep.location[0], nextLoc[1], nextLoc[0]),
       );
     }
 
-    map.flyTo({
+    map.easeTo({
       center: focusedStep.location,
-      zoom: 16.5,
+      zoom: Math.max(map.getZoom(), 16.2),
       bearing: stepBearing,
-      pitch: 28,
-      padding: { top: 72, right: 36, bottom: bottomPadding, left: 36 },
-      duration: 650,
+      pitch: 24,
+      padding: { top: 68, right: 32, bottom: bottomPaddingRef.current, left: 32 },
+      duration: 500,
     });
-  }, [focusedStep, route, destination, bottomPadding]);
+  }, [focusedStep]);
 
   const handleResetNorth = () => {
     mapRef.current?.easeTo({ bearing: 0, pitch: 0, duration: 350 });
   };
 
+  // кнопка центрування чергує вигляд на "ви тут" по напрямку руху та огляд всього маршруту
   const handleRecenter = () => {
     const map = mapRef.current;
     if (!map) return;
 
-    if (route && origin && destination && route.geometry.coordinates.length >= 2) {
+    const curOrigin = originRef.current;
+    const curDest = destinationRef.current;
+    const curRoute = routeRef.current;
+
+    if (curRoute && curOrigin && curDest && curRoute.geometry.coordinates.length >= 2) {
       const travelBearing = computeRouteHeading(
-        route.geometry.coordinates,
-        origin,
-        destination,
+        curRoute.geometry.coordinates,
+        curOrigin,
+        curDest,
       );
-      const bounds = new maplibregl.LngLatBounds();
-      for (const coord of route.geometry.coordinates) bounds.extend(coord);
-      map.fitBounds(bounds, {
-        bearing: travelBearing,
-        pitch: 24,
-        padding: { top: 76, right: 48, bottom: bottomPadding + 24, left: 48 },
-        maxZoom: 16,
-        duration: 700,
-      });
+
+      if (recenterToggleRef.current === 'overview') {
+        recenterToggleRef.current = 'origin';
+        const bounds = new maplibregl.LngLatBounds();
+        for (const coord of curRoute.geometry.coordinates) bounds.extend(coord);
+        map.fitBounds(bounds, {
+          bearing: travelBearing,
+          pitch: 18,
+          padding: { top: 76, right: 48, bottom: bottomPaddingRef.current + 20, left: 48 },
+          maxZoom: 16,
+          duration: 550,
+        });
+      } else {
+        recenterToggleRef.current = 'overview';
+        map.easeTo({
+          center: [curOrigin.lon, curOrigin.lat],
+          zoom: 15.5,
+          bearing: travelBearing,
+          pitch: 22,
+          padding: { top: 64, right: 32, bottom: bottomPaddingRef.current, left: 32 },
+          duration: 550,
+        });
+      }
       return;
     }
 
-    const focus = origin || destination;
+    const focus = curOrigin || curDest;
     if (focus) {
-      map.flyTo({
+      map.easeTo({
         center: [focus.lon, focus.lat],
         zoom: 15.2,
         bearing: 0,
         pitch: 0,
-        padding: { top: 64, right: 32, bottom: bottomPadding, left: 32 },
-        duration: 650,
+        padding: { top: 64, right: 32, bottom: bottomPaddingRef.current, left: 32 },
+        duration: 500,
       });
     } else {
-      map.flyTo({ center: KYIV_CENTER, zoom: 12.2, bearing: 0, pitch: 0, duration: 650 });
+      map.easeTo({ center: KYIV_CENTER, zoom: 12.2, bearing: 0, pitch: 0, duration: 500 });
     }
   };
 
@@ -655,7 +730,7 @@ export function KyivMap({
           <button
             type="button"
             onClick={handleRecenter}
-            aria-label="Центрувати маршрут"
+            aria-label="Центрувати на позиції або маршруті"
             className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-[#1a73e8] shadow-[0_2px_10px_rgba(0,0,0,0.18)] active:scale-95 transition"
           >
             <LocateFixed className="h-5 w-5" />

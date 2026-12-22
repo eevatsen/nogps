@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronUp, LocateFixed, MapPin, X } from 'lucide-react';
 import type { LandmarkCluster, MapPoint, RouteResult, RouteStep, SavedPlace, TravelMode } from './types';
 import { usePoiDatabase } from './hooks/usePoiDatabase';
@@ -22,6 +22,19 @@ export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('destination');
   const [sheetCollapsed, setSheetCollapsed] = useState(false);
 
+  // стан плавного свайпа нижньої панелі вгору/вниз
+  const [dragOffsetY, setDragOffsetY] = useState(0);
+  const [isDraggingSheet, setIsDraggingSheet] = useState(false);
+  const sheetContentRef = useRef<HTMLDivElement | null>(null);
+  const swipeRef = useRef<{
+    active: boolean;
+    startY: number;
+    startTime: number;
+    lastY: number;
+    moved: boolean;
+  }>({ active: false, startY: 0, startTime: 0, lastY: 0, moved: false });
+  const suppressNextToggleClickRef = useRef(false);
+
   const [destination, setDestination] = useState<MapPoint | null>(null);
   const [origin, setOrigin] = useState<MapPoint | null>(null);
   const [pickMode, setPickMode] = useState<MapPickMode>('none');
@@ -39,6 +52,140 @@ export function App() {
   const [focusedStep, setFocusedStep] = useState<RouteStep | null>(null);
 
   const [recentPlaces, setRecentPlaces] = useState<SavedPlace[]>(() => loadRecentPlaces());
+
+  // початок свайпа на ручці панелі або у верхній частині контенту
+  const beginSwipe = (clientY: number) => {
+    swipeRef.current = {
+      active: true,
+      startY: clientY,
+      startTime: performance.now(),
+      lastY: clientY,
+      moved: false,
+    };
+    setIsDraggingSheet(true);
+    setDragOffsetY(0);
+  };
+
+  // оновлення зсуву нижньої панелі за пальцем
+  const updateSwipe = (clientY: number) => {
+    const s = swipeRef.current;
+    if (!s.active) return;
+
+    const dy = clientY - s.startY;
+    s.lastY = clientY;
+    if (Math.abs(dy) > 6) {
+      s.moved = true;
+    }
+
+    // коли панель розгорнута — тягнемо вниз; коли згорнута — тягнемо вгору
+    const clamped = sheetCollapsed
+      ? Math.max(-140, Math.min(20, dy))
+      : Math.max(-24, Math.min(240, dy));
+    setDragOffsetY(clamped);
+  };
+
+  // завершення свайпа з урахуванням відстані та швидкості руху
+  const finishSwipe = () => {
+    const s = swipeRef.current;
+    if (!s.active) return;
+    s.active = false;
+    setIsDraggingSheet(false);
+
+    const dy = s.lastY - s.startY;
+    const elapsed = Math.max(16, performance.now() - s.startTime);
+    const velocity = dy / elapsed;
+
+    if (s.moved) {
+      suppressNextToggleClickRef.current = true;
+      setTimeout(() => {
+        suppressNextToggleClickRef.current = false;
+      }, 220);
+
+      if (!sheetCollapsed && (dy > 46 || velocity > 0.35)) {
+        setSheetCollapsed(true);
+      } else if (sheetCollapsed && (dy < -36 || velocity < -0.35)) {
+        setSheetCollapsed(false);
+      }
+    }
+
+    setDragOffsetY(0);
+  };
+
+  const handleGrabberTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1) return;
+    beginSwipe(e.touches[0].clientY);
+  };
+
+  const handleGrabberTouchMove = (e: React.TouchEvent) => {
+    if (!swipeRef.current.active || e.touches.length !== 1) return;
+    updateSwipe(e.touches[0].clientY);
+  };
+
+  const handleGrabberTouchEnd = () => {
+    finishSwipe();
+  };
+
+  const handleGrabberPointerDown = (e: React.PointerEvent) => {
+    // для миші на десктопі (тач обробляється touch-подіями)
+    if (e.pointerType === 'touch') return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    beginSwipe(e.clientY);
+  };
+
+  const handleGrabberPointerMove = (e: React.PointerEvent) => {
+    if (e.pointerType === 'touch' || !swipeRef.current.active) return;
+    updateSwipe(e.clientY);
+  };
+
+  const handleGrabberPointerUp = (e: React.PointerEvent) => {
+    if (e.pointerType === 'touch') return;
+    finishSwipe();
+  };
+
+  // свайп вниз прямо по контенту панелі, коли список прокручений до самого верху
+  const handleContentTouchStart = (e: React.TouchEvent) => {
+    if (sheetCollapsed || e.touches.length !== 1) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('input, textarea')) return;
+    if ((sheetContentRef.current?.scrollTop ?? 0) <= 2) {
+      swipeRef.current = {
+        active: false,
+        startY: e.touches[0].clientY,
+        startTime: performance.now(),
+        lastY: e.touches[0].clientY,
+        moved: false,
+      };
+    }
+  };
+
+  const handleContentTouchMove = (e: React.TouchEvent) => {
+    if (sheetCollapsed || e.touches.length !== 1) return;
+    const s = swipeRef.current;
+    if (s.startTime === 0) return;
+
+    const currentY = e.touches[0].clientY;
+    const dy = currentY - s.startY;
+
+    if (!s.active) {
+      // активуємо свайп униз, якщо палець пішов униз від верхнього краю списку
+      if (dy > 10 && (sheetContentRef.current?.scrollTop ?? 0) <= 2) {
+        s.active = true;
+        setIsDraggingSheet(true);
+      } else {
+        return;
+      }
+    }
+
+    updateSwipe(currentY);
+  };
+
+  const handleContentTouchEnd = () => {
+    if (swipeRef.current.active) {
+      finishSwipe();
+    } else {
+      swipeRef.current.startTime = 0;
+    }
+  };
 
   // встановлення поточної позиції "ви тут"
   const applyOrigin = useCallback(
@@ -209,7 +356,7 @@ export function App() {
         onCancelPick={() => setPickMode('none')}
       />
 
-      {/* нижня панель у мінімалістичному стилі google maps */}
+      {/* нижня панель у мінімалістичному стилі google maps із підтримкою свайпів */}
       <section className="pointer-events-none fixed inset-x-0 bottom-0 z-30 px-2 sm:px-3">
         <div className="mx-auto flex max-w-lg flex-col gap-2">
           {/* плаваюча картка при тапі по закладу чи довгому тапі по карті */}
@@ -257,15 +404,39 @@ export function App() {
             </div>
           )}
 
-          <div className="pointer-events-auto flex flex-col rounded-t-3xl bg-white shadow-[0_-4px_24px_rgba(0,0,0,0.14)] safe-bottom">
-            {/* ручка згортання/розгортання панелі */}
-            <button
-              type="button"
-              onClick={() => setSheetCollapsed((prev) => !prev)}
+          <div
+            style={{
+              transform: dragOffsetY !== 0 ? `translateY(${dragOffsetY}px)` : undefined,
+              transition: isDraggingSheet ? 'none' : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
+            className="pointer-events-auto flex flex-col rounded-t-3xl bg-white shadow-[0_-4px_24px_rgba(0,0,0,0.14)] safe-bottom will-change-transform"
+          >
+            {/* зона свайпа та тапу для згортання/розгортання панелі */}
+            <div
+              role="button"
+              tabIndex={0}
               aria-label={sheetCollapsed ? 'Розгорнути панель' : 'Згорнути панель'}
-              className="flex w-full flex-col items-center gap-1 pt-2.5 pb-2"
+              onTouchStart={handleGrabberTouchStart}
+              onTouchMove={handleGrabberTouchMove}
+              onTouchEnd={handleGrabberTouchEnd}
+              onTouchCancel={handleGrabberTouchEnd}
+              onPointerDown={handleGrabberPointerDown}
+              onPointerMove={handleGrabberPointerMove}
+              onPointerUp={handleGrabberPointerUp}
+              onPointerCancel={handleGrabberPointerUp}
+              onClick={() => {
+                if (suppressNextToggleClickRef.current) return;
+                setSheetCollapsed((prev) => !prev);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setSheetCollapsed((prev) => !prev);
+                }
+              }}
+              className="flex w-full cursor-grab select-none flex-col items-center gap-1 pt-3 pb-2.5 touch-none active:cursor-grabbing"
             >
-              <span className="h-1 w-9 rounded-full bg-slate-300" />
+              <span className="h-1.5 w-10 rounded-full bg-slate-300" />
               {sheetCollapsed && (
                 <div className="flex w-full items-center justify-between px-4 pt-1 text-sm font-medium text-[#202124]">
                   <span className="truncate">
@@ -282,10 +453,17 @@ export function App() {
                   <ChevronUp className="h-4 w-4 shrink-0 text-[#5f6368]" />
                 </div>
               )}
-            </button>
+            </div>
 
             {!sheetCollapsed && (
-              <div className="flex max-h-[64dvh] flex-col gap-3 overflow-y-auto px-4 pb-3 thin-scroll">
+              <div
+                ref={sheetContentRef}
+                onTouchStart={handleContentTouchStart}
+                onTouchMove={handleContentTouchMove}
+                onTouchEnd={handleContentTouchEnd}
+                onTouchCancel={handleContentTouchEnd}
+                className="flex max-h-[64dvh] flex-col gap-3 overflow-y-auto overscroll-contain px-4 pb-3 thin-scroll"
+              >
                 {/* прості мінімалістичні вкладки */}
                 <div className="grid grid-flow-col auto-cols-fr gap-1 rounded-full bg-[#f1f3f4] p-1">
                   <button
