@@ -1,9 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronUp, LocateFixed, MapPin, Plus, X } from 'lucide-react';
 import type { LandmarkCluster, MapPoint, RouteResult, RouteStep, SavedPlace, TravelMode } from './types';
 import { usePoiDatabase } from './hooks/usePoiDatabase';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
-import { triangulateLandmarks } from './lib/triangulate';
+import {
+  findLiveLandmarkHighlights,
+  triangulateLandmarks,
+  type LiveLandmarkHighlight,
+} from './lib/triangulate';
+import { parseLandmarksPhrase } from './lib/voiceParser';
 import { fetchRoutes } from './lib/routing';
 import { extractNotablePois } from './lib/routeSummary';
 import { loadRecentPlaces, pushRecentPlace } from './lib/storage';
@@ -42,14 +47,19 @@ export function App() {
   const [pickMode, setPickMode] = useState<MapPickMode>('none');
   const [tappedPoint, setTappedPoint] = useState<MapPoint | null>(null);
 
+  const [landmarkDraft, setLandmarkDraft] = useState('');
+  const deferredLandmarkDraft = useDeferredValue(landmarkDraft);
   const [landmarkTags, setLandmarkTags] = useState<string[]>([]);
   const [clusters, setClusters] = useState<LandmarkCluster[]>([]);
   const [missingQueries, setMissingQueries] = useState<string[]>([]);
+  const [filteredOutByRoute, setFilteredOutByRoute] = useState(false);
+  const [restrictToRoute, setRestrictToRoute] = useState(true);
   const [radiusMeters, setRadiusMeters] = useState(250);
   const [hasSearchedLandmarks, setHasSearchedLandmarks] = useState(false);
 
   const [travelMode, setTravelMode] = useState<TravelMode>('driving');
   const [routes, setRoutes] = useState<RouteResult[]>([]);
+  const [corridorRoute, setCorridorRoute] = useState<RouteResult | null>(null);
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
   const [routeLoading, setRouteLoading] = useState(false);
   const [focusedStep, setFocusedStep] = useState<RouteStep | null>(null);
@@ -65,6 +75,36 @@ export function App() {
     () => routes.find((r) => r.id === selectedRouteId) ?? routes[0] ?? null,
     [routes, selectedRouteId],
   );
+
+  // активний коридор маршруту зберігається навіть під час оновлення позиції
+  const activeCorridorRoute = selectedRoute ?? corridorRoute;
+  const activeCorridorFilter = useMemo(() => {
+    if (!restrictToRoute || !activeCorridorRoute) return null;
+    if (activeCorridorRoute.geometry.coordinates.length < 2) return null;
+    return {
+      coordinates: activeCorridorRoute.geometry.coordinates,
+      corridorMeters: 450,
+    };
+  }, [restrictToRoute, activeCorridorRoute]);
+
+  // живе підсвічування підходящих точок на карті під час набору в полі "де я"
+  const livePreview = useMemo(() => {
+    if (activeTab !== 'landmarks' || !poiIndex) {
+      return { items: [] as LiveLandmarkHighlight[], filteredOutByRoute: false };
+    }
+    const draftParts = parseLandmarksPhrase(deferredLandmarkDraft, 3);
+    const combined = [...landmarkTags];
+    for (const part of draftParts) {
+      if (combined.length >= 3) break;
+      if (!combined.some((t) => t.toLowerCase() === part.toLowerCase())) {
+        combined.push(part);
+      }
+    }
+    if (combined.length === 0) {
+      return { items: [] as LiveLandmarkHighlight[], filteredOutByRoute: false };
+    }
+    return findLiveLandmarkHighlights(combined, poiIndex, activeCorridorFilter, 14);
+  }, [activeTab, poiIndex, deferredLandmarkDraft, landmarkTags, activeCorridorFilter]);
 
   // початок свайпа на ручці панелі або у верхній частині контенту
   const beginSwipe = (clientY: number) => {
@@ -201,6 +241,7 @@ export function App() {
   const applyOrigin = useCallback(
     (point: MapPoint) => {
       setOrigin(point);
+      setLandmarkDraft('');
       setPickMode('none');
       setTappedPoint(null);
       setFocusedStep(null);
@@ -210,6 +251,25 @@ export function App() {
       setSheetCollapsed(false);
     },
     [destination],
+  );
+
+  // вибір підсвіченої точки прямо з карти або живого списку
+  const applyHighlightAsOrigin = useCallback(
+    (item: LiveLandmarkHighlight) => {
+      setClusters([]);
+      setLandmarkTags([]);
+      setMissingQueries([]);
+      setFilteredOutByRoute(false);
+      setHasSearchedLandmarks(false);
+      applyOrigin({
+        name: item.name,
+        lat: item.lat,
+        lon: item.lon,
+        street: item.street || formatCoords(item.lat, item.lon),
+        source: 'poi',
+      });
+    },
+    [applyOrigin],
   );
 
   // вибір знайденого кластера як поточної позиції
@@ -227,21 +287,29 @@ export function App() {
     [applyOrigin],
   );
 
-  // запуск алгоритму кластеризації орієнтирів
+  // запуск алгоритму кластеризації орієнтирів (із урахуванням коридору маршруту)
   const runLandmarkSearch = useCallback(
-    (nextTags?: string[], nextRadius = 250) => {
+    (nextTags?: string[], nextRadius = 250, nextRestrict?: boolean) => {
       if (!poiIndex) return;
       const queries = nextTags ?? landmarkTags;
       if (queries.length === 0) {
         setClusters([]);
         setMissingQueries([]);
+        setFilteredOutByRoute(false);
         setHasSearchedLandmarks(false);
         return;
       }
 
-      const result = triangulateLandmarks(queries, poiIndex, nextRadius);
+      const useCorridor = nextRestrict ?? restrictToRoute;
+      const corridor =
+        useCorridor && activeCorridorRoute && activeCorridorRoute.geometry.coordinates.length >= 2
+          ? { coordinates: activeCorridorRoute.geometry.coordinates, corridorMeters: 450 }
+          : null;
+
+      const result = triangulateLandmarks(queries, poiIndex, nextRadius, corridor);
       setRadiusMeters(result.radiusMeters);
       setMissingQueries(result.missingQueries);
+      setFilteredOutByRoute(result.filteredOutByRoute);
       setHasSearchedLandmarks(true);
 
       if (result.clusters.length === 1) {
@@ -253,7 +321,7 @@ export function App() {
         }
       }
     },
-    [poiIndex, landmarkTags, applyClusterAsOrigin],
+    [poiIndex, landmarkTags, restrictToRoute, activeCorridorRoute, applyClusterAsOrigin],
   );
 
   const handleExpandRadius = useCallback(() => {
@@ -264,6 +332,7 @@ export function App() {
   const handleSelectDestination = useCallback(
     (point: MapPoint) => {
       setDestination(point);
+      setCorridorRoute(null);
       setPickMode('none');
       setTappedPoint(null);
       setFocusedStep(null);
@@ -328,12 +397,18 @@ export function App() {
     setFocusedStep(null);
   }, []);
 
-  // швидке скидання поточної позиції зі збереженням фінішу
+  // швидке скидання поточної позиції зі збереженням фінішу та коридору маршруту
   const handleResetPosition = useCallback(() => {
+    if (selectedRoute) {
+      setCorridorRoute(selectedRoute);
+      setRestrictToRoute(true);
+    }
     setOrigin(null);
+    setLandmarkDraft('');
     setLandmarkTags([]);
     setClusters([]);
     setMissingQueries([]);
+    setFilteredOutByRoute(false);
     setHasSearchedLandmarks(false);
     setRadiusMeters(250);
     setRoutes([]);
@@ -341,7 +416,7 @@ export function App() {
     setFocusedStep(null);
     setActiveTab('landmarks');
     setSheetCollapsed(false);
-  }, []);
+  }, [selectedRoute]);
 
   // автоматична побудова 1-3 альтернативних маршрутів при наявності обох точок
   useEffect(() => {
@@ -367,6 +442,7 @@ export function App() {
       .then((res) => {
         setRoutes(res);
         setSelectedRouteId(res[0]?.id ?? null);
+        setCorridorRoute(null);
       })
       .catch((err) => {
         if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -396,12 +472,15 @@ export function App() {
         waypoints={waypoints}
         tappedPoint={tappedPoint}
         clusters={clusters}
+        liveHighlights={livePreview.items}
         routes={routes}
+        corridorRoute={corridorRoute}
         selectedRouteId={selectedRouteId}
         focusedStep={focusedStep}
         pickMode={pickMode}
         bottomPadding={mapBottomPadding}
         onSelectCluster={applyClusterAsOrigin}
+        onSelectHighlight={applyHighlightAsOrigin}
         onSelectRoute={handleSelectRoute}
         onPickPoint={handlePickPointOnMap}
         onTapMapFeature={(point) => setTappedPoint(point)}
@@ -592,23 +671,32 @@ export function App() {
 
                 {activeTab === 'landmarks' && (
                   <LandmarksPanel
+                    draft={landmarkDraft}
                     tags={landmarkTags}
                     clusters={clusters}
+                    liveHighlights={livePreview.items}
                     missingQueries={missingQueries}
+                    filteredOutByRoute={filteredOutByRoute || livePreview.filteredOutByRoute}
+                    hasRouteCorridor={Boolean(activeCorridorRoute)}
+                    restrictToRoute={restrictToRoute}
                     radiusMeters={radiusMeters}
                     hasSearched={hasSearchedLandmarks}
                     poiLoading={poiLoading}
+                    onDraftChange={setLandmarkDraft}
                     onTagsChange={(next) => {
                       setLandmarkTags(next);
                       if (next.length === 0) {
                         setClusters([]);
                         setMissingQueries([]);
+                        setFilteredOutByRoute(false);
                         setHasSearchedLandmarks(false);
                       }
                     }}
+                    onToggleRestrictToRoute={setRestrictToRoute}
                     onRunSearch={runLandmarkSearch}
                     onExpandRadius={handleExpandRadius}
                     onSelectCluster={applyClusterAsOrigin}
+                    onSelectHighlight={applyHighlightAsOrigin}
                     onStartPickOnMap={() => {
                       setTappedPoint(null);
                       setPickMode('origin');

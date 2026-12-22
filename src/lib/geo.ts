@@ -119,3 +119,98 @@ export function computeRouteHeading(
     bearingDegrees(fallbackFrom.lat, fallbackFrom.lon, fallbackTo.lat, fallbackTo.lon),
   );
 }
+
+// наближена відстань у метрах від точки до одного відрізка лінії
+export function pointToSegmentMeters(
+  pLat: number,
+  pLon: number,
+  aLat: number,
+  aLon: number,
+  bLat: number,
+  bLon: number,
+): number {
+  const cosLat = Math.cos(pLat * (Math.PI / 180));
+  const mPerDegLat = 111320;
+  const mPerDegLon = 111320 * cosLat;
+
+  const ax = (aLon - pLon) * mPerDegLon;
+  const ay = (aLat - pLat) * mPerDegLat;
+  const bx = (bLon - pLon) * mPerDegLon;
+  const by = (bLat - pLat) * mPerDegLat;
+
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return Math.hypot(ax, ay);
+
+  const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq));
+  return Math.hypot(ax + t * dx, ay + t * dy);
+}
+
+// межі прямокутника навколо полілінії для швидкого відсікання далеких точок
+export interface PolylineBounds {
+  minLat: number;
+  maxLat: number;
+  minLon: number;
+  maxLon: number;
+}
+
+export function computePolylineBounds(coords: [number, number][]): PolylineBounds {
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLon = Infinity;
+  let maxLon = -Infinity;
+  for (const [lon, lat] of coords) {
+    if (lat < minLat) minLat = lat;
+    if (lat > maxLat) maxLat = lat;
+    if (lon < minLon) minLon = lon;
+    if (lon > maxLon) maxLon = lon;
+  }
+  return { minLat, maxLat, minLon, maxLon };
+}
+
+// мінімальна відстань у метрах від точки до маршруту (полілінії [lon, lat][])
+export function distanceToPolylineMeters(
+  lat: number,
+  lon: number,
+  coords: [number, number][],
+  bounds?: PolylineBounds,
+  maxDistanceMeters?: number,
+): number {
+  if (coords.length === 0) return Infinity;
+  if (coords.length === 1) {
+    return haversineMeters(lat, lon, coords[0][1], coords[0][0]);
+  }
+
+  // швидка перевірка по bbox перед обходом усіх відрізків маршруту
+  if (bounds && maxDistanceMeters !== undefined) {
+    const padLat = maxDistanceMeters / 110500 + 0.0003;
+    const padLon = maxDistanceMeters / 69500 + 0.0005;
+    if (
+      lat < bounds.minLat - padLat ||
+      lat > bounds.maxLat + padLat ||
+      lon < bounds.minLon - padLon ||
+      lon > bounds.maxLon + padLon
+    ) {
+      return Infinity;
+    }
+  }
+
+  let best = Infinity;
+  for (let i = 1; i < coords.length; i += 1) {
+    const d = pointToSegmentMeters(
+      lat,
+      lon,
+      coords[i - 1][1],
+      coords[i - 1][0],
+      coords[i][1],
+      coords[i][0],
+    );
+    if (d < best) {
+      best = d;
+      if (best <= 25) break;
+    }
+  }
+
+  return best;
+}

@@ -1,48 +1,64 @@
-import { useState } from 'react';
 import {
   AlertCircle,
+  Globe,
   LocateFixed,
   MapPin,
   Mic,
   MicOff,
   Plus,
   Radar,
+  Route,
   X,
 } from 'lucide-react';
 import type { LandmarkCluster } from '../types';
+import type { LiveLandmarkHighlight } from '../lib/triangulate';
 import { formatCoords } from '../lib/geo';
 import { parseLandmarksPhrase } from '../lib/voiceParser';
 import { useVoiceInput } from '../hooks/useVoiceInput';
 
 interface LandmarksPanelProps {
+  draft: string;
   tags: string[];
   clusters: LandmarkCluster[];
+  liveHighlights: LiveLandmarkHighlight[];
   missingQueries: string[];
+  filteredOutByRoute: boolean;
+  hasRouteCorridor: boolean;
+  restrictToRoute: boolean;
   radiusMeters: number;
   hasSearched: boolean;
   poiLoading: boolean;
+  onDraftChange: (value: string) => void;
   onTagsChange: (nextTags: string[]) => void;
-  onRunSearch: (nextTags?: string[], nextRadius?: number) => void;
+  onToggleRestrictToRoute: (next: boolean) => void;
+  onRunSearch: (nextTags?: string[], nextRadius?: number, nextRestrict?: boolean) => void;
   onExpandRadius: () => void;
   onSelectCluster: (cluster: LandmarkCluster) => void;
+  onSelectHighlight: (item: LiveLandmarkHighlight) => void;
   onStartPickOnMap: () => void;
 }
 
 export function LandmarksPanel({
+  draft,
   tags,
   clusters,
+  liveHighlights,
   missingQueries,
+  filteredOutByRoute,
+  hasRouteCorridor,
+  restrictToRoute,
   radiusMeters,
   hasSearched,
   poiLoading,
+  onDraftChange,
   onTagsChange,
+  onToggleRestrictToRoute,
   onRunSearch,
   onExpandRadius,
   onSelectCluster,
+  onSelectHighlight,
   onStartPickOnMap,
 }: LandmarksPanelProps) {
-  const [draft, setDraft] = useState('');
-
   // голосовий ввід одразу парсить фразу і запускає пошук кластерів
   const voice = useVoiceInput({
     onTranscriptFinal: (transcript) => {
@@ -54,7 +70,7 @@ export function LandmarksPanel({
           ? [...tags, parsed[0]].slice(0, 3)
           : parsed;
 
-      setDraft('');
+      onDraftChange('');
       onTagsChange(merged);
       onRunSearch(merged, 250);
     },
@@ -79,7 +95,7 @@ export function LandmarksPanel({
       }
     }
 
-    setDraft('');
+    onDraftChange('');
     onTagsChange(merged);
     if (autoSearch || merged.length >= 2) {
       onRunSearch(merged, 250);
@@ -107,9 +123,35 @@ export function LandmarksPanel({
   };
 
   const canSearch = (tags.length > 0 || draft.trim().length >= 2) && !poiLoading;
+  const showLiveList = clusters.length <= 1 && liveHighlights.length > 0;
 
   return (
     <div className="flex flex-col gap-2.5">
+      {/* компактний перемикач пошуку вздовж активного маршруту */}
+      {hasRouteCorridor && (
+        <div className="flex items-center justify-between gap-2 rounded-full bg-[#e8f0fe]/70 px-3 py-1.5 text-xs">
+          <div className="flex items-center gap-1.5 font-medium text-[#1967d2]">
+            <Route className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {restrictToRoute ? 'Пошук уздовж маршруту' : 'Пошук по всьому Києву'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !restrictToRoute;
+              onToggleRestrictToRoute(next);
+              if (tags.length > 0) {
+                onRunSearch(tags, 250, next);
+              }
+            }}
+            className="shrink-0 rounded-full bg-white px-2.5 py-0.5 font-semibold text-[#1a73e8] shadow-xs active:scale-95"
+          >
+            {restrictToRoute ? 'Весь Київ' : 'По маршруту'}
+          </button>
+        </div>
+      )}
+
       {/* активні теги орієнтирів (1-3) */}
       {tags.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
@@ -139,11 +181,13 @@ export function LandmarksPanel({
             type="text"
             value={draft}
             disabled={tags.length >= 3}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => onDraftChange(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder={
               tags.length === 0
-                ? '1–3 заклади поруч (Сільпо, Нова пошта)'
+                ? hasRouteCorridor && restrictToRoute
+                  ? 'Що бачите на маршруті? Напр: Сільпо, ОККО'
+                  : '1–3 заклади поруч (Сільпо, Нова пошта)'
                 : tags.length < 3
                   ? 'Додайте ще заклад поруч...'
                   : 'Вже 3 орієнтири'
@@ -233,6 +277,62 @@ export function LandmarksPanel({
         </button>
       </div>
 
+      {/* живий список підсвічених на карті точок під час вводу */}
+      {showLiveList && (
+        <div className="flex flex-col gap-1">
+          <div className="px-1 text-xs font-medium text-[#188038]">
+            {hasRouteCorridor && restrictToRoute
+              ? `Знайдено на маршруті (${liveHighlights.length}) — тапніть на карті або тут:`
+              : `Підсвічено на карті (${liveHighlights.length}) — тапніть, щоб обрати:`}
+          </div>
+          <div className="thin-scroll flex max-h-[26dvh] flex-col divide-y divide-slate-100 overflow-y-auto">
+            {liveHighlights.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onSelectHighlight(item)}
+                className="flex min-h-[50px] items-center gap-2.5 px-1 py-2 text-left active:bg-slate-50"
+              >
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-[#188038]">
+                  <MapPin className="h-4 w-4" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-medium text-[#202124]">{item.name}</div>
+                  <div className="truncate text-xs text-[#5f6368]">
+                    {item.street || formatCoords(item.lat, item.lon)}
+                    {typeof item.routeDistanceMeters === 'number'
+                      ? ` • ~${item.routeDistanceMeters} м від маршруту`
+                      : ''}
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* немає збігів уздовж маршруту -> швидкий перехід на весь київ */}
+      {filteredOutByRoute && hasRouteCorridor && restrictToRoute && !showLiveList && (
+        <div className="flex flex-col gap-2 rounded-2xl bg-[#f8f9fa] px-3.5 py-3">
+          <div className="text-sm text-[#3c4043]">
+            Поруч із поточним маршрутом таких закладів не знайдено.
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onToggleRestrictToRoute(false);
+              if (tags.length > 0) {
+                onRunSearch(tags, 250, false);
+              }
+            }}
+            className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full bg-[#e8f0fe] px-3 text-sm font-semibold text-[#1a73e8] active:scale-95 transition"
+          >
+            <Globe className="h-4 w-4" />
+            <span>Шукати по всьому Києву</span>
+          </button>
+        </div>
+      )}
+
       {/* не знайдено назви в базі */}
       {hasSearched && missingQueries.length > 0 && (
         <div className="flex items-start gap-2 rounded-2xl bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
@@ -244,23 +344,26 @@ export function LandmarksPanel({
       )}
 
       {/* немає перетинів -> кнопка розширення радіуса до 500м */}
-      {hasSearched && missingQueries.length === 0 && clusters.length === 0 && (
-        <div className="flex flex-col gap-2 rounded-2xl bg-[#f8f9fa] px-3.5 py-3">
-          <div className="text-sm text-[#3c4043]">
-            Збігів у радіусі {radiusMeters} м не знайдено.
+      {hasSearched &&
+        !filteredOutByRoute &&
+        missingQueries.length === 0 &&
+        clusters.length === 0 && (
+          <div className="flex flex-col gap-2 rounded-2xl bg-[#f8f9fa] px-3.5 py-3">
+            <div className="text-sm text-[#3c4043]">
+              Збігів у радіусі {radiusMeters} м не знайдено.
+            </div>
+            {radiusMeters < 500 && (
+              <button
+                type="button"
+                onClick={onExpandRadius}
+                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full bg-[#e8f0fe] px-3 text-sm font-semibold text-[#1a73e8] active:scale-95 transition"
+              >
+                <Radar className="h-4 w-4" />
+                <span>Розширити радіус до 500 м</span>
+              </button>
+            )}
           </div>
-          {radiusMeters < 500 && (
-            <button
-              type="button"
-              onClick={onExpandRadius}
-              className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full bg-[#e8f0fe] px-3 text-sm font-semibold text-[#1a73e8] active:scale-95 transition"
-            >
-              <Radar className="h-4 w-4" />
-              <span>Розширити радіус до 500 м</span>
-            </button>
-          )}
-        </div>
-      )}
+        )}
 
       {/* список знайдених варіантів, коли кластерів кілька */}
       {clusters.length > 1 && (

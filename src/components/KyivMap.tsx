@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import { Compass, LocateFixed } from 'lucide-react';
 import type { LandmarkCluster, MapPoint, PoiRecord, RouteResult, RouteStep } from '../types';
+import type { LiveLandmarkHighlight } from '../lib/triangulate';
 import { bearingDegrees, computeRouteHeading, formatCoords, KYIV_CENTER } from '../lib/geo';
 import { buildPoisGeoJson, createPoiDotImageData } from '../lib/poiMapLayer';
 
@@ -45,12 +46,15 @@ interface KyivMapProps {
   waypoints: MapPoint[];
   tappedPoint: MapPoint | null;
   clusters: LandmarkCluster[];
+  liveHighlights: LiveLandmarkHighlight[];
   routes: RouteResult[];
+  corridorRoute: RouteResult | null;
   selectedRouteId: string | null;
   focusedStep: RouteStep | null;
   pickMode: MapPickMode;
   bottomPadding: number;
   onSelectCluster: (cluster: LandmarkCluster) => void;
+  onSelectHighlight: (item: LiveLandmarkHighlight) => void;
   onSelectRoute: (routeId: string) => void;
   onPickPoint: (point: MapPoint) => void;
   onTapMapFeature: (point: MapPoint) => void;
@@ -116,6 +120,25 @@ function createWaypointMarkerEl(index: number, label: string): HTMLDivElement {
     'flex h-6 w-6 items-center justify-center rounded-full bg-white text-[11px] font-bold text-[#1a73e8] border-[2.5px] border-[#1a73e8] shadow-[0_2px_6px_rgba(0,0,0,0.28)] pointer-events-none';
   root.textContent = String(index + 1);
   return root;
+}
+
+// клікабельний підсвічений маркер орієнтира під час вводу в полі "де я"
+function createHighlightMarkerEl(label: string): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.title = label;
+  btn.className =
+    'flex items-center gap-1 rounded-full bg-[#188038] text-white px-2.5 py-1 text-xs font-semibold border-2 border-white shadow-[0_3px_12px_rgba(24,128,56,0.45)] active:scale-95 transition-transform cursor-pointer max-w-[175px]';
+
+  const dot = document.createElement('span');
+  dot.className = 'h-2 w-2 shrink-0 rounded-full bg-white';
+
+  const text = document.createElement('span');
+  text.className = 'truncate';
+  text.textContent = label;
+
+  btn.append(dot, text);
+  return btn;
 }
 
 // реєструємо іконки-точки категорій у стилі maplibre
@@ -202,14 +225,21 @@ function syncPoiLayers(
   }
 }
 
-// оновлюємо шари обраного маршруту та альтернативних ліній під ним
+// оновлюємо шари обраного маршруту, коридору оновлення та альтернативних ліній під ним
 function syncRouteLayers(
   map: maplibregl.Map,
   routes: RouteResult[],
   selectedRouteId: string | null,
+  corridorRoute: RouteResult | null,
 ) {
-  const selected = routes.find((r) => r.id === selectedRouteId) ?? routes[0] ?? null;
-  const alternatives = routes.filter((r) => !selected || r.id !== selected.id);
+  const hasActiveRoutes = routes.length > 0;
+  const selected = hasActiveRoutes
+    ? routes.find((r) => r.id === selectedRouteId) ?? routes[0]
+    : corridorRoute;
+  const alternatives = hasActiveRoutes
+    ? routes.filter((r) => !selected || r.id !== selected.id)
+    : [];
+  const isGhostCorridor = !hasActiveRoutes && Boolean(corridorRoute);
 
   const altGeoJson: GeoJSON.FeatureCollection = {
     type: 'FeatureCollection',
@@ -326,11 +356,13 @@ function syncRouteLayers(
   if (selected?.isOfflineFallback) {
     map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-color', '#d97706');
     map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-dasharray', [2, 2]);
+    map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-opacity', isGhostCorridor ? 0.65 : 1);
     map.setPaintProperty(ROUTE_CASING_LAYER_ID, 'line-opacity', 0.25);
   } else {
-    map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-color', '#4285f4');
+    map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-color', isGhostCorridor ? '#60a5fa' : '#4285f4');
     map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-dasharray', [1, 0]);
-    map.setPaintProperty(ROUTE_CASING_LAYER_ID, 'line-opacity', 0.9);
+    map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-opacity', isGhostCorridor ? 0.8 : 1);
+    map.setPaintProperty(ROUTE_CASING_LAYER_ID, 'line-opacity', isGhostCorridor ? 0.45 : 0.9);
   }
 }
 
@@ -347,12 +379,15 @@ export function KyivMap({
   waypoints,
   tappedPoint,
   clusters,
+  liveHighlights,
   routes,
+  corridorRoute,
   selectedRouteId,
   focusedStep,
   pickMode,
   bottomPadding,
   onSelectCluster,
+  onSelectHighlight,
   onSelectRoute,
   onPickPoint,
   onTapMapFeature,
@@ -368,6 +403,7 @@ export function KyivMap({
   const tappedMarkerRef = useRef<maplibregl.Marker | null>(null);
   const stepMarkerRef = useRef<maplibregl.Marker | null>(null);
   const clusterMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const highlightMarkersRef = useRef<maplibregl.Marker[]>([]);
 
   const selectedRoute = useMemo(
     () => routes.find((r) => r.id === selectedRouteId) ?? routes[0] ?? null,
@@ -395,10 +431,14 @@ export function KyivMap({
   onTapMapFeatureRef.current = onTapMapFeature;
   const onSelectClusterRef = useRef(onSelectCluster);
   onSelectClusterRef.current = onSelectCluster;
+  const onSelectHighlightRef = useRef(onSelectHighlight);
+  onSelectHighlightRef.current = onSelectHighlight;
   const onSelectRouteRef = useRef(onSelectRoute);
   onSelectRouteRef.current = onSelectRoute;
   const routesRef = useRef(routes);
   routesRef.current = routes;
+  const corridorRouteRef = useRef(corridorRoute);
+  corridorRouteRef.current = corridorRoute;
   const selectedRouteIdRef = useRef(selectedRouteId);
   selectedRouteIdRef.current = selectedRouteId;
   const selectedRouteRef = useRef(selectedRoute);
@@ -431,7 +471,7 @@ export function KyivMap({
     const applyCustomLayers = () => {
       styleReadyRef.current = true;
       syncPoiLayers(map, poisGeoJsonRef.current);
-      syncRouteLayers(map, routesRef.current, selectedRouteIdRef.current);
+      syncRouteLayers(map, routesRef.current, selectedRouteIdRef.current, corridorRouteRef.current);
     };
 
     map.on('load', applyCustomLayers);
@@ -513,6 +553,7 @@ export function KyivMap({
       tappedMarkerRef.current?.remove();
       stepMarkerRef.current?.remove();
       clusterMarkersRef.current.forEach((m) => m.remove());
+      highlightMarkersRef.current.forEach((m) => m.remove());
       map.remove();
       mapRef.current = null;
       styleReadyRef.current = false;
@@ -706,12 +747,40 @@ export function KyivMap({
     }
   }, [clusters]);
 
+  // живі підсвічені маркери закладів під час вводу назви у "де я" (без дьоргання камери)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    highlightMarkersRef.current.forEach((m) => m.remove());
+    highlightMarkersRef.current = [];
+
+    if (clusters.length > 1 || liveHighlights.length === 0) return;
+
+    for (const item of liveHighlights) {
+      const el = createHighlightMarkerEl(item.name);
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onSelectHighlightRef.current(item);
+      });
+
+      const marker = new maplibregl.Marker({
+        element: el,
+        anchor: 'bottom',
+      })
+        .setLngLat([item.lon, item.lat])
+        .addTo(map);
+
+      highlightMarkersRef.current.push(marker);
+    }
+  }, [liveHighlights, clusters.length]);
+
   // оновлюємо всі лінії маршрутів; камеру м'яко підвертаємо лише при зміні маршруту чи пари точок
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleReadyRef.current) return;
 
-    syncRouteLayers(map, routes, selectedRouteId);
+    syncRouteLayers(map, routes, selectedRouteId, corridorRoute);
 
     const curOrigin = originRef.current;
     const curDest = destinationRef.current;
@@ -738,7 +807,7 @@ export function KyivMap({
         duration: 450,
       });
     }
-  }, [routes, selectedRouteId, selectedRoute, waypoints]);
+  }, [routes, corridorRoute, selectedRouteId, selectedRoute, waypoints]);
 
   // плавний перехід до конкретного повороту при тапі у списку кроків
   useEffect(() => {

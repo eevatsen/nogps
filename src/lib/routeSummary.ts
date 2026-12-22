@@ -1,5 +1,5 @@
 import type { PoiRecord, RouteResult } from '../types';
-import { haversineMeters } from './geo';
+import { haversineMeters, pointToSegmentMeters } from './geo';
 
 // ключові впізнавані заклади, трц і великі мережі для простого опису маршруту
 const MAJOR_LANDMARK_PATTERNS: Array<{ pattern: RegExp; label?: string; priority: number }> = [
@@ -157,33 +157,6 @@ function sampleRouteMiddle(coords: [number, number][], stepMeters = 280): [numbe
   }
 
   return samples;
-}
-
-// наближена відстань у метрах від точки до відрізка лінії маршруту
-function pointToSegmentMeters(
-  pLat: number,
-  pLon: number,
-  aLat: number,
-  aLon: number,
-  bLat: number,
-  bLon: number,
-): number {
-  const cosLat = Math.cos(pLat * (Math.PI / 180));
-  const mPerDegLat = 111320;
-  const mPerDegLon = 111320 * cosLat;
-
-  const ax = (aLon - pLon) * mPerDegLon;
-  const ay = (aLat - pLat) * mPerDegLat;
-  const bx = (bLon - pLon) * mPerDegLon;
-  const by = (bLat - pLat) * mPerDegLat;
-
-  const dx = bx - ax;
-  const dy = by - ay;
-  const lenSq = dx * dx + dy * dy;
-  if (lenSq === 0) return Math.hypot(ax, ay);
-
-  const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq));
-  return Math.hypot(ax + t * dx, ay + t * dy);
 }
 
 // збираємо кандидатів-якорів (мости, головні дороги та помітні заклади) для одного маршруту

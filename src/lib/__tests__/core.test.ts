@@ -3,7 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { RawPoi } from '../../types';
 import { PoiIndex } from '../poiIndex';
-import { triangulateLandmarks } from '../triangulate';
+import { findLiveLandmarkHighlights, triangulateLandmarks } from '../triangulate';
 import { parseLandmarksPhrase } from '../voiceParser';
 import { buildOfflineRoute, decodePolyline6, formatOsrmStepInstruction } from '../routing';
 import { bearingDegrees, bearingToUkrainian, computeRouteHeading, haversineMeters } from '../geo';
@@ -279,5 +279,26 @@ describe('пошук та кластеризація по реальній ба�
     const r250 = triangulateLandmarks(['сільпо', 'окко'], index, 250);
     const r500 = triangulateLandmarks(['сільпо', 'окко'], index, 500);
     expect(r500.clusters.length).toBeGreaterThanOrEqual(r250.clusters.length);
+  });
+
+  it('обмежує живий пошук орієнтирів коридором активного маршруту', () => {
+    // умовний маршрут по хрещатику (від європейської площі до бессарабської)
+    const corridor = {
+      coordinates: [
+        [30.5275, 50.4522],
+        [30.5234, 50.4501],
+        [30.5215, 50.4426],
+      ] as [number, number][],
+      corridorMeters: 450,
+    };
+
+    const allKyiv = findLiveLandmarkHighlights(['сільпо'], index, null, 20);
+    const alongRoute = findLiveLandmarkHighlights(['сільпо'], index, corridor, 20);
+
+    expect(allKyiv.items.length).toBeGreaterThan(alongRoute.items.length);
+    expect(alongRoute.items.length).toBeGreaterThan(0);
+    for (const item of alongRoute.items) {
+      expect(item.routeDistanceMeters ?? 9999).toBeLessThanOrEqual(450);
+    }
   });
 });
