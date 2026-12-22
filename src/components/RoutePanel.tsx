@@ -20,10 +20,12 @@ import { formatDistance, formatDuration } from '../lib/geo';
 interface RoutePanelProps {
   origin: MapPoint;
   destination: MapPoint;
-  route: RouteResult | null;
+  routes: RouteResult[];
+  selectedRouteId: string | null;
   routeLoading: boolean;
   travelMode: TravelMode;
   activeStepId: string | null;
+  onSelectRoute: (routeId: string) => void;
   onChangeMode: (mode: TravelMode) => void;
   onSelectStep: (step: RouteStep) => void;
   onResetPosition: () => void;
@@ -49,10 +51,12 @@ function StepIcon({ type, modifier }: { type: string; modifier?: string }) {
 export function RoutePanel({
   origin,
   destination,
-  route,
+  routes,
+  selectedRouteId,
   routeLoading,
   travelMode,
   activeStepId,
+  onSelectRoute,
   onChangeMode,
   onSelectStep,
   onResetPosition,
@@ -60,53 +64,28 @@ export function RoutePanel({
 }: RoutePanelProps) {
   const [stepsExpanded, setStepsExpanded] = useState(false);
 
+  const selectedRoute = routes.find((r) => r.id === selectedRouteId) ?? routes[0] ?? null;
+  const fastestSeconds = routes[0]?.durationSeconds;
+
   return (
     <div className="flex flex-col gap-3">
-      {/* компактний рядок метрик + перемикач авто/пішки у стилі google maps */}
+      {/* верхній рядок: точки маршруту та компактний перемикач авто/пішки */}
       <div className="flex items-center justify-between gap-2">
-        {routeLoading ? (
-          <div className="flex items-center gap-2 text-sm text-[#5f6368]">
-            <Loader2 className="h-4 w-4 animate-spin text-[#1a73e8]" />
-            <span>Будуємо маршрут...</span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 text-xs text-[#5f6368]">
+            <span className="h-2 w-2 shrink-0 rounded-full bg-[#1a73e8]" />
+            <span className="truncate">{origin.street || origin.name}</span>
           </div>
-        ) : route ? (
-          <div className="min-w-0">
-            <div className="flex items-baseline gap-2">
-              {route.durationSeconds !== undefined && !route.isOfflineFallback ? (
-                <>
-                  <span className="text-2xl font-bold tracking-tight text-[#188038]">
-                    {formatDuration(route.durationSeconds)}
-                  </span>
-                  <span className="text-base font-medium text-[#5f6368]">
-                    ({formatDistance(route.distanceMeters)})
-                  </span>
-                </>
-              ) : (
-                <span className="text-xl font-bold text-[#202124]">
-                  {formatDistance(route.distanceMeters)}
-                </span>
-              )}
-            </div>
+          <button
+            type="button"
+            onClick={onChangeDestination}
+            className="mt-0.5 flex max-w-full items-center gap-1.5 text-left text-xs font-medium text-[#202124] hover:underline"
+          >
+            <span className="h-2 w-2 shrink-0 rounded-full bg-[#ea4335]" />
+            <span className="truncate">{destination.name}</span>
+          </button>
+        </div>
 
-            <div className="mt-0.5 flex items-center gap-1.5 text-xs text-[#5f6368]">
-              {route.isOfflineFallback && (
-                <>
-                  <WifiOff className="h-3.5 w-3.5 text-amber-600" />
-                  <span className="font-medium text-amber-700">Пряма лінія •</span>
-                </>
-              )}
-              <span>
-                {route.cardinalDirection} ({route.bearingDegrees}°)
-              </span>
-              <ArrowUp
-                className="h-3.5 w-3.5 text-[#1a73e8]"
-                style={{ transform: `rotate(${route.bearingDegrees}deg)` }}
-              />
-            </div>
-          </div>
-        ) : null}
-
-        {/* компактний перемикач авто / пішки */}
         <div className="flex shrink-0 items-center rounded-full bg-[#f1f3f4] p-1">
           <button
             type="button"
@@ -137,31 +116,85 @@ export function RoutePanel({
         </div>
       </div>
 
-      {/* стислий маршрут від точки до точки */}
-      <div className="flex flex-col gap-1 rounded-2xl bg-[#f8f9fa] px-3.5 py-2.5 text-xs">
-        <div className="flex items-center gap-2 text-[#3c4043]">
-          <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#1a73e8]" />
-          <span className="truncate">{origin.street || origin.name}</span>
+      {/* список доступних варіантів маршруту з простими українськими описами */}
+      {routeLoading ? (
+        <div className="flex items-center gap-2 rounded-2xl bg-[#f8f9fa] px-3.5 py-3.5 text-sm text-[#5f6368]">
+          <Loader2 className="h-4 w-4 animate-spin text-[#1a73e8]" />
+          <span>Підбираємо маршрути...</span>
         </div>
-        <button
-          type="button"
-          onClick={onChangeDestination}
-          className="flex items-center gap-2 text-left font-medium text-[#202124] hover:underline"
-        >
-          <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#ea4335]" />
-          <span className="truncate">{destination.name}</span>
-        </button>
-      </div>
+      ) : routes.length > 0 ? (
+        <div className="flex flex-col gap-1.5">
+          {routes.map((item, idx) => {
+            const isSelected = selectedRoute?.id === item.id;
+            const deltaMins =
+              idx > 0 &&
+              typeof fastestSeconds === 'number' &&
+              typeof item.durationSeconds === 'number'
+                ? Math.round((item.durationSeconds - fastestSeconds) / 60)
+                : 0;
 
-      {/* розкривні покрокові повороти */}
-      {route && !route.isOfflineFallback && route.steps.length > 0 && (
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onSelectRoute(item.id)}
+                className={`flex w-full items-center justify-between gap-3 rounded-2xl px-3.5 py-3 text-left transition active:scale-[0.99] ${
+                  isSelected
+                    ? 'bg-[#e8f0fe]/80 ring-2 ring-[#1a73e8]'
+                    : 'bg-[#f8f9fa] hover:bg-[#f1f3f4]'
+                }`}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    {item.isOfflineFallback && (
+                      <WifiOff className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                    )}
+                    <span className="truncate text-sm font-semibold text-[#202124]">
+                      {item.summary}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 flex items-center gap-2 text-xs text-[#5f6368]">
+                    <span>{formatDistance(item.distanceMeters)}</span>
+                    {item.isOfflineFallback ? (
+                      <span className="inline-flex items-center gap-1">
+                        • {item.cardinalDirection} ({item.bearingDegrees}°)
+                        <ArrowUp
+                          className="h-3 w-3 text-[#1a73e8]"
+                          style={{ transform: `rotate(${item.bearingDegrees}deg)` }}
+                        />
+                      </span>
+                    ) : idx === 0 && routes.length > 1 ? (
+                      <span className="font-medium text-[#188038]">• найшвидший</span>
+                    ) : deltaMins > 0 ? (
+                      <span>• +{deltaMins} хв</span>
+                    ) : null}
+                  </div>
+                </div>
+
+                {!item.isOfflineFallback && item.durationSeconds !== undefined && (
+                  <div
+                    className={`shrink-0 text-base font-bold ${
+                      idx === 0 ? 'text-[#188038]' : 'text-[#202124]'
+                    }`}
+                  >
+                    {formatDuration(item.durationSeconds)}
+                  </div>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {/* розкривні покрокові повороти для обраного маршруту */}
+      {selectedRoute && !selectedRoute.isOfflineFallback && selectedRoute.steps.length > 0 && (
         <div className="rounded-2xl border border-slate-200 bg-white">
           <button
             type="button"
             onClick={() => setStepsExpanded((prev) => !prev)}
             className="flex min-h-[44px] w-full items-center justify-between px-3.5 text-sm font-medium text-[#202124]"
           >
-            <span>Кроки маршруту ({route.steps.length})</span>
+            <span>Кроки маршруту ({selectedRoute.steps.length})</span>
             {stepsExpanded ? (
               <ChevronDown className="h-4 w-4 text-[#5f6368]" />
             ) : (
@@ -171,7 +204,7 @@ export function RoutePanel({
 
           {stepsExpanded && (
             <div className="thin-scroll max-h-[26dvh] divide-y divide-slate-100 overflow-y-auto border-t border-slate-100">
-              {route.steps.map((step) => {
+              {selectedRoute.steps.map((step) => {
                 const isActive = step.id === activeStepId;
                 return (
                   <button

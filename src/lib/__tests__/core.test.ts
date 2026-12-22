@@ -8,6 +8,7 @@ import { parseLandmarksPhrase } from '../voiceParser';
 import { buildOfflineRoute, formatOsrmStepInstruction } from '../routing';
 import { bearingDegrees, bearingToUkrainian, computeRouteHeading, haversineMeters } from '../geo';
 import { getPoiDisplayTier } from '../poiMapLayer';
+import { describeRoutes, extractNotablePois, simplifyRoadName } from '../routeSummary';
 
 // завантажуємо реальну базу орієнтирів києва для інтеграційної перевірки
 const rawPoisPath = path.resolve(process.cwd(), 'public', 'kyiv-pois.json');
@@ -111,6 +112,86 @@ describe('геометрія та маршрути', () => {
     });
     expect(metroTier).toBe(1);
     expect(silpoTier).toBe(2);
+  });
+
+  it('створює прості й відмінні описи альтернативних маршрутів з мостів та орієнтирів', () => {
+    expect(simplifyRoadName('Дарницький залізнично-автомобільний міст')).toBe('Дарницький міст');
+    expect(simplifyRoadName('Подільський мостовий перехід')).toBe('Подільський міст');
+
+    const notable = [
+      { label: 'МегаМаркет', lat: 50.489, lon: 30.501, priority: 10, kind: 'landmark' as const },
+      { label: 'Ocean Plaza', lat: 50.412, lon: 30.522, priority: 10, kind: 'landmark' as const },
+    ];
+
+    const described = describeRoutes(
+      [
+        {
+          id: 'r1',
+          mode: 'driving',
+          isOfflineFallback: false,
+          distanceMeters: 12000,
+          durationSeconds: 900,
+          bearingDegrees: 220,
+          cardinalDirection: 'Пд-Зх',
+          summary: '',
+          geometry: {
+            type: 'LineString',
+            coordinates: [
+              [30.58, 50.5],
+              [30.535, 50.491],
+              [30.501, 50.489],
+              [30.48, 50.46],
+            ],
+          },
+          steps: [
+            {
+              id: 's1',
+              instruction: 'Їдьте прямо',
+              street: 'Північний міст',
+              distanceMeters: 1200,
+              durationSeconds: 90,
+              maneuverType: 'continue',
+              location: [30.535, 50.491],
+            },
+          ],
+        },
+        {
+          id: 'r2',
+          mode: 'driving',
+          isOfflineFallback: false,
+          distanceMeters: 13500,
+          durationSeconds: 1050,
+          bearingDegrees: 220,
+          cardinalDirection: 'Пд-Зх',
+          summary: '',
+          geometry: {
+            type: 'LineString',
+            coordinates: [
+              [30.58, 50.5],
+              [30.583, 50.427],
+              [30.522, 50.412],
+              [30.48, 50.46],
+            ],
+          },
+          steps: [
+            {
+              id: 's2',
+              instruction: 'Їдьте прямо',
+              street: 'Міст імені Є. О. Патона',
+              distanceMeters: 1500,
+              durationSeconds: 120,
+              maneuverType: 'continue',
+              location: [30.583, 50.427],
+            },
+          ],
+        },
+      ],
+      notable,
+    );
+
+    expect(described[0].summary).toBe('Північний міст і МегаМаркет');
+    expect(described[1].summary).toBe('Міст Патона і Ocean Plaza');
+    expect(extractNotablePois(new PoiIndex(rawPois).pois).length).toBeGreaterThan(200);
   });
 });
 

@@ -9,6 +9,10 @@ import { buildPoisGeoJson, createPoiDotImageData } from '../lib/poiMapLayer';
 const PRIMARY_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
 const FALLBACK_STYLE_URL = 'https://tiles.openfreemap.org/styles/bright';
 
+const ALT_ROUTE_SOURCE_ID = 'nogps-alt-route-source';
+const ALT_ROUTE_CASING_LAYER_ID = 'nogps-alt-route-casing';
+const ALT_ROUTE_LINE_LAYER_ID = 'nogps-alt-route-line';
+
 const ROUTE_SOURCE_ID = 'nogps-route-source';
 const ROUTE_CASING_LAYER_ID = 'nogps-route-casing';
 const ROUTE_LINE_LAYER_ID = 'nogps-route-line';
@@ -40,11 +44,13 @@ interface KyivMapProps {
   destination: MapPoint | null;
   tappedPoint: MapPoint | null;
   clusters: LandmarkCluster[];
-  route: RouteResult | null;
+  routes: RouteResult[];
+  selectedRouteId: string | null;
   focusedStep: RouteStep | null;
   pickMode: MapPickMode;
   bottomPadding: number;
   onSelectCluster: (cluster: LandmarkCluster) => void;
+  onSelectRoute: (routeId: string) => void;
   onPickPoint: (point: MapPoint) => void;
   onTapMapFeature: (point: MapPoint) => void;
 }
@@ -187,42 +193,94 @@ function syncPoiLayers(
   }
 }
 
-// оновлюємо або створюємо geojson-шар лінії маршруту
-function syncRouteLayers(map: maplibregl.Map, route: RouteResult | null) {
+// оновлюємо шари обраного маршруту та альтернативних ліній під ним
+function syncRouteLayers(
+  map: maplibregl.Map,
+  routes: RouteResult[],
+  selectedRouteId: string | null,
+) {
   if (!map.isStyleLoaded()) return;
 
-  const emptyGeoJson: GeoJSON.FeatureCollection = {
+  const selected = routes.find((r) => r.id === selectedRouteId) ?? routes[0] ?? null;
+  const alternatives = routes.filter((r) => !selected || r.id !== selected.id);
+
+  const altGeoJson: GeoJSON.FeatureCollection = {
     type: 'FeatureCollection',
-    features: [],
+    features: alternatives.map((r) => ({
+      type: 'Feature',
+      properties: { routeId: r.id },
+      geometry: r.geometry,
+    })),
   };
 
-  const routeGeoJson: GeoJSON.FeatureCollection = route
+  const mainGeoJson: GeoJSON.FeatureCollection = selected
     ? {
         type: 'FeatureCollection',
         features: [
           {
             type: 'Feature',
-            properties: {
-              offline: route.isOfflineFallback,
-            },
-            geometry: route.geometry,
+            properties: { routeId: selected.id, offline: selected.isOfflineFallback },
+            geometry: selected.geometry,
           },
         ],
       }
-    : emptyGeoJson;
+    : { type: 'FeatureCollection', features: [] };
 
-  const existingSource = map.getSource(ROUTE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
-  if (existingSource) {
-    existingSource.setData(routeGeoJson);
+  const existingAlt = map.getSource(ALT_ROUTE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+  if (existingAlt) {
+    existingAlt.setData(altGeoJson);
   } else {
-    map.addSource(ROUTE_SOURCE_ID, {
+    map.addSource(ALT_ROUTE_SOURCE_ID, {
       type: 'geojson',
-      data: routeGeoJson,
+      data: altGeoJson,
     });
   }
 
-  // розміщуємо лінію маршруту під підписами орієнтирів
+  const existingMain = map.getSource(ROUTE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
+  if (existingMain) {
+    existingMain.setData(mainGeoJson);
+  } else {
+    map.addSource(ROUTE_SOURCE_ID, {
+      type: 'geojson',
+      data: mainGeoJson,
+    });
+  }
+
   const beforeId = map.getLayer(POI_LAYER_SPECS[0].id) ? POI_LAYER_SPECS[0].id : undefined;
+
+  if (!map.getLayer(ALT_ROUTE_CASING_LAYER_ID)) {
+    map.addLayer(
+      {
+        id: ALT_ROUTE_CASING_LAYER_ID,
+        type: 'line',
+        source: ALT_ROUTE_SOURCE_ID,
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': '#64748b',
+          'line-width': 8,
+          'line-opacity': 0.55,
+        },
+      },
+      beforeId,
+    );
+  }
+
+  if (!map.getLayer(ALT_ROUTE_LINE_LAYER_ID)) {
+    map.addLayer(
+      {
+        id: ALT_ROUTE_LINE_LAYER_ID,
+        type: 'line',
+        source: ALT_ROUTE_SOURCE_ID,
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': '#bdd7fb',
+          'line-width': 5,
+          'line-opacity': 0.9,
+        },
+      },
+      beforeId,
+    );
+  }
 
   if (!map.getLayer(ROUTE_CASING_LAYER_ID)) {
     map.addLayer(
@@ -230,10 +288,7 @@ function syncRouteLayers(map: maplibregl.Map, route: RouteResult | null) {
         id: ROUTE_CASING_LAYER_ID,
         type: 'line',
         source: ROUTE_SOURCE_ID,
-        layout: {
-          'line-join': 'round',
-          'line-cap': 'round',
-        },
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: {
           'line-color': '#174ea6',
           'line-width': 9.5,
@@ -250,10 +305,7 @@ function syncRouteLayers(map: maplibregl.Map, route: RouteResult | null) {
         id: ROUTE_LINE_LAYER_ID,
         type: 'line',
         source: ROUTE_SOURCE_ID,
-        layout: {
-          'line-join': 'round',
-          'line-cap': 'round',
-        },
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: {
           'line-color': '#4285f4',
           'line-width': 6,
@@ -264,7 +316,7 @@ function syncRouteLayers(map: maplibregl.Map, route: RouteResult | null) {
     );
   }
 
-  if (route?.isOfflineFallback) {
+  if (selected?.isOfflineFallback) {
     map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-color', '#d97706');
     map.setPaintProperty(ROUTE_LINE_LAYER_ID, 'line-dasharray', [2, 2]);
     map.setPaintProperty(ROUTE_CASING_LAYER_ID, 'line-opacity', 0.25);
@@ -287,11 +339,13 @@ export function KyivMap({
   destination,
   tappedPoint,
   clusters,
-  route,
+  routes,
+  selectedRouteId,
   focusedStep,
   pickMode,
   bottomPadding,
   onSelectCluster,
+  onSelectRoute,
   onPickPoint,
   onTapMapFeature,
 }: KyivMapProps) {
@@ -306,13 +360,18 @@ export function KyivMap({
   const stepMarkerRef = useRef<maplibregl.Marker | null>(null);
   const clusterMarkersRef = useRef<maplibregl.Marker[]>([]);
 
-  // зберігаємо останні оброблені ключі, щоб не дьоргати камеру без потреби
+  const selectedRoute = useMemo(
+    () => routes.find((r) => r.id === selectedRouteId) ?? routes[0] ?? null,
+    [routes, selectedRouteId],
+  );
+
+  // зберігаємо останні ключі, щоб не дьоргати камеру без потреби
   const bottomPaddingRef = useRef(bottomPadding);
   bottomPaddingRef.current = bottomPadding;
   const lastOriginKeyRef = useRef<string | null>(null);
   const lastDestKeyRef = useRef<string | null>(null);
   const lastClustersKeyRef = useRef<string>('');
-  const lastRoutePairRef = useRef<string | null>(null);
+  const lastOrientedRouteKeyRef = useRef<string | null>(null);
   const recenterToggleRef = useRef<'origin' | 'overview'>('origin');
 
   const poisGeoJson = useMemo(() => buildPoisGeoJson(pois), [pois]);
@@ -327,8 +386,14 @@ export function KyivMap({
   onTapMapFeatureRef.current = onTapMapFeature;
   const onSelectClusterRef = useRef(onSelectCluster);
   onSelectClusterRef.current = onSelectCluster;
-  const routeRef = useRef(route);
-  routeRef.current = route;
+  const onSelectRouteRef = useRef(onSelectRoute);
+  onSelectRouteRef.current = onSelectRoute;
+  const routesRef = useRef(routes);
+  routesRef.current = routes;
+  const selectedRouteIdRef = useRef(selectedRouteId);
+  selectedRouteIdRef.current = selectedRouteId;
+  const selectedRouteRef = useRef(selectedRoute);
+  selectedRouteRef.current = selectedRoute;
   const originRef = useRef(origin);
   originRef.current = origin;
   const destinationRef = useRef(destination);
@@ -357,7 +422,7 @@ export function KyivMap({
     const applyCustomLayers = () => {
       styleReadyRef.current = true;
       syncPoiLayers(map, poisGeoJsonRef.current);
-      syncRouteLayers(map, routeRef.current);
+      syncRouteLayers(map, routesRef.current, selectedRouteIdRef.current);
     };
 
     map.on('load', applyCustomLayers);
@@ -400,13 +465,29 @@ export function KyivMap({
     };
 
     map.on('click', (e) => {
-      const point = extractPointFromEvent(e);
       if (pickModeRef.current !== 'none') {
-        onPickPointRef.current(point);
+        onPickPointRef.current(extractPointFromEvent(e));
         return;
       }
+
+      // тап по альтернативній сірій лінії маршруту одразу перемикає на неї
+      if (map.getLayer(ALT_ROUTE_LINE_LAYER_ID)) {
+        const altHits = map.queryRenderedFeatures(
+          [
+            [e.point.x - 10, e.point.y - 10],
+            [e.point.x + 10, e.point.y + 10],
+          ],
+          { layers: [ALT_ROUTE_LINE_LAYER_ID] },
+        );
+        const hitRouteId = altHits[0]?.properties?.routeId;
+        if (typeof hitRouteId === 'string') {
+          onSelectRouteRef.current(hitRouteId);
+          return;
+        }
+      }
+
       // тап у будь-якому місці карти відкриває швидкий вибір "я тут" або "сюди"
-      onTapMapFeatureRef.current(point);
+      onTapMapFeatureRef.current(extractPointFromEvent(e));
     });
 
     map.on('contextmenu', (e) => {
@@ -499,7 +580,7 @@ export function KyivMap({
     });
   }, [origin]);
 
-  // маркер фінішу — пересуваємо камеру лише якщо фініш обрано з пошуку і старт ще не заданий
+  // маркер фінішу — рухаємо камеру лише якщо фініш із пошуку або є старт
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -525,7 +606,6 @@ export function KyivMap({
 
     const curOrigin = originRef.current;
     if (curOrigin) {
-      // якщо старт уже є, просто спокійно розвертаємо камеру на точці старту в напрямку фінішу
       const nextBearing = Math.round(
         bearingDegrees(curOrigin.lat, curOrigin.lon, destination.lat, destination.lon),
       );
@@ -537,7 +617,6 @@ export function KyivMap({
         duration: 550,
       });
     } else if (destination.source !== 'map') {
-      // якщо фініш обрано з пошуку — плавно показуємо його; якщо тапом по карті — лишаємо карту на місці
       map.easeTo({
         center: [destination.lon, destination.lat],
         zoom: Math.max(map.getZoom(), 14.5),
@@ -598,31 +677,30 @@ export function KyivMap({
     }
   }, [clusters]);
 
-  // оновлюємо лінію маршруту; камеру лише м'яко підвертаємо по дорозі один раз для нової пари точок
+  // оновлюємо всі лінії маршрутів; камеру м'яко підвертаємо лише при зміні маршруту чи пари точок
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
-    syncRouteLayers(map, route);
+    syncRouteLayers(map, routes, selectedRouteId);
 
     const curOrigin = originRef.current;
     const curDest = destinationRef.current;
-    if (!route || !curOrigin || !curDest || route.geometry.coordinates.length < 2) {
-      if (!curOrigin || !curDest) lastRoutePairRef.current = null;
+    if (!selectedRoute || !curOrigin || !curDest || selectedRoute.geometry.coordinates.length < 2) {
+      if (!curOrigin || !curDest) lastOrientedRouteKeyRef.current = null;
       return;
     }
 
-    const pairKey = `${curOrigin.lat.toFixed(5)},${curOrigin.lon.toFixed(5)}->${curDest.lat.toFixed(5)},${curDest.lon.toFixed(5)}`;
-    if (pairKey === lastRoutePairRef.current) return;
-    lastRoutePairRef.current = pairKey;
+    const routeKey = `${curOrigin.lat.toFixed(5)},${curOrigin.lon.toFixed(5)}->${curDest.lat.toFixed(5)},${curDest.lon.toFixed(5)}#${selectedRoute.id}`;
+    if (routeKey === lastOrientedRouteKeyRef.current) return;
+    lastOrientedRouteKeyRef.current = routeKey;
 
     const travelBearing = computeRouteHeading(
-      route.geometry.coordinates,
+      selectedRoute.geometry.coordinates,
       curOrigin,
       curDest,
     );
 
-    // підправляємо лише кут, якщо дорога відхиляється від попереднього азимута
     if (angleDelta(map.getBearing(), travelBearing) > 15) {
       map.easeTo({
         bearing: travelBearing,
@@ -630,7 +708,7 @@ export function KyivMap({
         duration: 450,
       });
     }
-  }, [route]);
+  }, [routes, selectedRouteId, selectedRoute]);
 
   // плавний перехід до конкретного повороту при тапі у списку кроків
   useEffect(() => {
@@ -650,7 +728,7 @@ export function KyivMap({
       .addTo(map);
 
     let stepBearing = map.getBearing();
-    const curRoute = routeRef.current;
+    const curRoute = selectedRouteRef.current;
     const curDest = destinationRef.current;
     if (curRoute && curDest) {
       const idx = curRoute.steps.findIndex((s) => s.id === focusedStep.id);
@@ -684,7 +762,7 @@ export function KyivMap({
 
     const curOrigin = originRef.current;
     const curDest = destinationRef.current;
-    const curRoute = routeRef.current;
+    const curRoute = selectedRouteRef.current;
 
     if (curRoute && curOrigin && curDest && curRoute.geometry.coordinates.length >= 2) {
       const travelBearing = computeRouteHeading(

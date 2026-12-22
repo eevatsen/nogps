@@ -4,7 +4,8 @@ import type { LandmarkCluster, MapPoint, RouteResult, RouteStep, SavedPlace, Tra
 import { usePoiDatabase } from './hooks/usePoiDatabase';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { triangulateLandmarks } from './lib/triangulate';
-import { fetchRoute } from './lib/routing';
+import { fetchRoutes } from './lib/routing';
+import { extractNotablePois } from './lib/routeSummary';
 import { loadRecentPlaces, pushRecentPlace } from './lib/storage';
 import { formatCoords, formatDistance, formatDuration } from './lib/geo';
 import { KyivMap, type MapPickMode } from './components/KyivMap';
@@ -47,11 +48,22 @@ export function App() {
   const [hasSearchedLandmarks, setHasSearchedLandmarks] = useState(false);
 
   const [travelMode, setTravelMode] = useState<TravelMode>('driving');
-  const [route, setRoute] = useState<RouteResult | null>(null);
+  const [routes, setRoutes] = useState<RouteResult[]>([]);
+  const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
   const [routeLoading, setRouteLoading] = useState(false);
   const [focusedStep, setFocusedStep] = useState<RouteStep | null>(null);
 
   const [recentPlaces, setRecentPlaces] = useState<SavedPlace[]>(() => loadRecentPlaces());
+
+  const allPois = poiIndex?.pois ?? [];
+  const notablePois = useMemo(() => extractNotablePois(allPois), [allPois]);
+  const notablePoisRef = useRef(notablePois);
+  notablePoisRef.current = notablePois;
+
+  const selectedRoute = useMemo(
+    () => routes.find((r) => r.id === selectedRouteId) ?? routes[0] ?? null,
+    [routes, selectedRouteId],
+  );
 
   // початок свайпа на ручці панелі або у верхній частині контенту
   const beginSwipe = (clientY: number) => {
@@ -77,7 +89,6 @@ export function App() {
       s.moved = true;
     }
 
-    // коли панель розгорнута — тягнемо вниз; коли згорнута — тягнемо вгору
     const clamped = sheetCollapsed
       ? Math.max(-140, Math.min(20, dy))
       : Math.max(-24, Math.min(240, dy));
@@ -126,7 +137,6 @@ export function App() {
   };
 
   const handleGrabberPointerDown = (e: React.PointerEvent) => {
-    // для миші на десктопі (тач обробляється touch-подіями)
     if (e.pointerType === 'touch') return;
     e.currentTarget.setPointerCapture(e.pointerId);
     beginSwipe(e.clientY);
@@ -167,7 +177,6 @@ export function App() {
     const dy = currentY - s.startY;
 
     if (!s.active) {
-      // активуємо свайп униз, якщо палець пішов униз від верхнього краю списку
       if (dy > 10 && (sheetContentRef.current?.scrollTop ?? 0) <= 2) {
         s.active = true;
         setIsDraggingSheet(true);
@@ -284,6 +293,12 @@ export function App() {
     [pickMode, applyOrigin, handleSelectDestination],
   );
 
+  // вибір іншого альтернативного маршруту зі списку або по кліку на лінію
+  const handleSelectRoute = useCallback((routeId: string) => {
+    setSelectedRouteId(routeId);
+    setFocusedStep(null);
+  }, []);
+
   // швидке скидання поточної позиції зі збереженням фінішу
   const handleResetPosition = useCallback(() => {
     setOrigin(null);
@@ -292,16 +307,18 @@ export function App() {
     setMissingQueries([]);
     setHasSearchedLandmarks(false);
     setRadiusMeters(250);
-    setRoute(null);
+    setRoutes([]);
+    setSelectedRouteId(null);
     setFocusedStep(null);
     setActiveTab('landmarks');
     setSheetCollapsed(false);
   }, []);
 
-  // автоматична побудова маршруту при наявності обох точок
+  // автоматична побудова 1-3 альтернативних маршрутів при наявності обох точок
   useEffect(() => {
     if (!origin || !destination) {
-      setRoute(null);
+      setRoutes([]);
+      setSelectedRouteId(null);
       setRouteLoading(false);
       return;
     }
@@ -310,9 +327,10 @@ export function App() {
     setRouteLoading(true);
     setFocusedStep(null);
 
-    fetchRoute(origin, destination, travelMode, controller.signal)
+    fetchRoutes(origin, destination, travelMode, notablePoisRef.current, controller.signal)
       .then((res) => {
-        setRoute(res);
+        setRoutes(res);
+        setSelectedRouteId(res[0]?.id ?? null);
       })
       .catch((err) => {
         if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -332,7 +350,6 @@ export function App() {
   }, [sheetCollapsed]);
 
   const canShowRouteTab = Boolean(origin && destination);
-  const allPois = poiIndex?.pois ?? [];
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#f8f9fa]">
@@ -342,11 +359,13 @@ export function App() {
         destination={destination}
         tappedPoint={tappedPoint}
         clusters={clusters}
-        route={route}
+        routes={routes}
+        selectedRouteId={selectedRouteId}
         focusedStep={focusedStep}
         pickMode={pickMode}
         bottomPadding={mapBottomPadding}
         onSelectCluster={applyClusterAsOrigin}
+        onSelectRoute={handleSelectRoute}
         onPickPoint={handlePickPointOnMap}
         onTapMapFeature={(point) => setTappedPoint(point)}
       />
@@ -360,7 +379,7 @@ export function App() {
       {/* нижня панель у мінімалістичному стилі google maps із підтримкою свайпів */}
       <section className="pointer-events-none fixed inset-x-0 bottom-0 z-30 px-2 sm:px-3">
         <div className="mx-auto flex max-w-lg flex-col gap-2">
-          {/* плаваюча картка при тапі по закладу чи довгому тапі по карті */}
+          {/* плаваюча картка при тапі у будь-якому місці карти */}
           {tappedPoint && (
             <div className="pointer-events-auto flex items-center justify-between gap-2 rounded-2xl bg-white px-3.5 py-2.5 shadow-[0_4px_18px_rgba(0,0,0,0.18)]">
               <div className="min-w-0 flex-1">
@@ -441,12 +460,12 @@ export function App() {
               {sheetCollapsed && (
                 <div className="flex w-full items-center justify-between px-4 pt-1 text-sm font-medium text-[#202124]">
                   <span className="truncate">
-                    {route
+                    {selectedRoute
                       ? `${
-                          route.durationSeconds && !route.isOfflineFallback
-                            ? `${formatDuration(route.durationSeconds)} • `
+                          selectedRoute.durationSeconds && !selectedRoute.isOfflineFallback
+                            ? `${formatDuration(selectedRoute.durationSeconds)} • `
                             : ''
-                        }${formatDistance(route.distanceMeters)}`
+                        }${selectedRoute.summary || formatDistance(selectedRoute.distanceMeters)}`
                       : destination
                         ? destination.name
                         : 'Пошук і маршрут'}
@@ -555,10 +574,12 @@ export function App() {
                   <RoutePanel
                     origin={origin}
                     destination={destination}
-                    route={route}
+                    routes={routes}
+                    selectedRouteId={selectedRouteId}
                     routeLoading={routeLoading}
                     travelMode={travelMode}
                     activeStepId={focusedStep?.id ?? null}
+                    onSelectRoute={handleSelectRoute}
                     onChangeMode={setTravelMode}
                     onSelectStep={(step) => setFocusedStep(step)}
                     onResetPosition={handleResetPosition}

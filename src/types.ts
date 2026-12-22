@@ -65,12 +65,15 @@ export interface RouteStep {
 
 // побудований маршрут або офлайн-пряма
 export interface RouteResult {
+  id: string;
   mode: TravelMode;
   isOfflineFallback: boolean;
   distanceMeters: number;
   durationSeconds?: number;
   bearingDegrees: number;
   cardinalDirection: string;
+  summary: string;
+  osrmSummary?: string;
   geometry: {
     type: 'LineString';
     coordinates: [number, number][];
