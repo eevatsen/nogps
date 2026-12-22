@@ -15,3 +15,8 @@ npm-debug.log*
 
 # local prompt scratch file
 gemini-code-*.md
+
+# vercel
+.vercel
+
+.vercel
