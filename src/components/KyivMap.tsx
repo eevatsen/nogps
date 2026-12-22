@@ -420,7 +420,7 @@ export function KyivMap({
       style: PRIMARY_STYLE_URL,
       center: KYIV_CENTER,
       zoom: 12.2,
-      minZoom: 9.5,
+      minZoom: 2,
       maxZoom: 18.5,
       attributionControl: { compact: true },
     });
