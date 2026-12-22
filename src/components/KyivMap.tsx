@@ -38,6 +38,7 @@ interface KyivMapProps {
   pois: PoiRecord[];
   origin: MapPoint | null;
   destination: MapPoint | null;
+  tappedPoint: MapPoint | null;
   clusters: LandmarkCluster[];
   route: RouteResult | null;
   focusedStep: RouteStep | null;
@@ -89,6 +90,14 @@ function createStepMarkerEl(): HTMLDivElement {
   const root = document.createElement('div');
   root.className =
     'h-4 w-4 rounded-full bg-white border-[4px] border-[#1a73e8] shadow-[0_2px_8px_rgba(0,0,0,0.3)]';
+  return root;
+}
+
+// тимчасова мітка в місці тапу по карті
+function createTappedMarkerEl(): HTMLDivElement {
+  const root = document.createElement('div');
+  root.className =
+    'h-4 w-4 rounded-full bg-[#3c4043] border-[3px] border-white shadow-[0_2px_8px_rgba(0,0,0,0.35)] pointer-events-none';
   return root;
 }
 
@@ -276,6 +285,7 @@ export function KyivMap({
   pois,
   origin,
   destination,
+  tappedPoint,
   clusters,
   route,
   focusedStep,
@@ -292,6 +302,7 @@ export function KyivMap({
 
   const originMarkerRef = useRef<maplibregl.Marker | null>(null);
   const destMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const tappedMarkerRef = useRef<maplibregl.Marker | null>(null);
   const stepMarkerRef = useRef<maplibregl.Marker | null>(null);
   const clusterMarkersRef = useRef<maplibregl.Marker[]>([]);
 
@@ -394,9 +405,8 @@ export function KyivMap({
         onPickPointRef.current(point);
         return;
       }
-      if (point.source === 'poi') {
-        onTapMapFeatureRef.current(point);
-      }
+      // тап у будь-якому місці карти відкриває швидкий вибір "я тут" або "сюди"
+      onTapMapFeatureRef.current(point);
     });
 
     map.on('contextmenu', (e) => {
@@ -409,6 +419,7 @@ export function KyivMap({
     return () => {
       originMarkerRef.current?.remove();
       destMarkerRef.current?.remove();
+      tappedMarkerRef.current?.remove();
       stepMarkerRef.current?.remove();
       clusterMarkersRef.current.forEach((m) => m.remove());
       map.remove();
@@ -430,6 +441,24 @@ export function KyivMap({
     if (!canvas) return;
     canvas.style.cursor = pickMode !== 'none' ? 'crosshair' : '';
   }, [pickMode]);
+
+  // тимчасова мітка в точці, яку користувач щойно тапнув на карті
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    tappedMarkerRef.current?.remove();
+    tappedMarkerRef.current = null;
+
+    if (!tappedPoint) return;
+
+    tappedMarkerRef.current = new maplibregl.Marker({
+      element: createTappedMarkerEl(),
+      anchor: 'center',
+    })
+      .setLngLat([tappedPoint.lon, tappedPoint.lat])
+      .addTo(map);
+  }, [tappedPoint]);
 
   // маркер "ви тут" і плавне переведення карти на обрану точку старту
   useEffect(() => {

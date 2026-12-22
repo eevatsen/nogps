@@ -340,6 +340,7 @@ export function App() {
         pois={allPois}
         origin={origin}
         destination={destination}
+        tappedPoint={tappedPoint}
         clusters={clusters}
         route={route}
         focusedStep={focusedStep}
