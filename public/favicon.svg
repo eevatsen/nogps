@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#090d16"/>
+  <circle cx="256" cy="256" r="184" fill="none" stroke="#1e293b" stroke-width="14"/>
+  <circle cx="256" cy="256" r="126" fill="none" stroke="#0ea5e9" stroke-opacity="0.35" stroke-width="10" stroke-dasharray="18 14"/>
+  <line x1="256" y1="54" x2="256" y2="112" stroke="#38bdf8" stroke-width="16" stroke-linecap="round"/>
+  <line x1="256" y1="400" x2="256" y2="458" stroke="#38bdf8" stroke-width="16" stroke-linecap="round"/>
+  <line x1="54" y1="256" x2="112" y2="256" stroke="#38bdf8" stroke-width="16" stroke-linecap="round"/>
+  <line x1="400" y1="256" x2="458" y2="256" stroke="#38bdf8" stroke-width="16" stroke-linecap="round"/>
+  <circle cx="192" cy="214" r="24" fill="#f59e0b"/>
+  <circle cx="322" cy="206" r="24" fill="#f59e0b"/>
+  <circle cx="256" cy="322" r="24" fill="#f59e0b"/>
+  <line x1="192" y1="214" x2="256" y2="256" stroke="#38bdf8" stroke-width="8" stroke-opacity="0.7"/>
+  <line x1="322" y1="206" x2="256" y2="256" stroke="#38bdf8" stroke-width="8" stroke-opacity="0.7"/>
+  <line x1="256" y1="322" x2="256" y2="256" stroke="#38bdf8" stroke-width="8" stroke-opacity="0.7"/>
+  <circle cx="256" cy="256" r="34" fill="#10b981" stroke="#090d16" stroke-width="10"/>
+</svg>

@@ -1,0 +1,17 @@
+# dependencies
+node_modules/
+
+# build outputs
+dist/
+dev-dist/
+
+# editor & os
+.DS_Store
+Thumbs.db
+*.local
+
+# logs
+npm-debug.log*
+
+# local prompt scratch file
+gemini-code-*.md

@@ -1,0 +1,122 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import type { RawPoi } from '../../types';
+import { PoiIndex } from '../poiIndex';
+import { triangulateLandmarks } from '../triangulate';
+import { parseLandmarksPhrase } from '../voiceParser';
+import { buildOfflineRoute, formatOsrmStepInstruction } from '../routing';
+import { bearingDegrees, bearingToUkrainian, haversineMeters } from '../geo';
+
+// завантажуємо реальну базу орієнтирів києва для інтеграційної перевірки
+const rawPoisPath = path.resolve(process.cwd(), 'public', 'kyiv-pois.json');
+const rawPois = JSON.parse(fs.readFileSync(rawPoisPath, 'utf8')) as RawPoi[];
+
+describe('парсер голосових фраз', () => {
+  it('розбиває фразу по словах і, та, ще, поруч, біля та комах', () => {
+    expect(parseLandmarksPhrase('Я біля Сільпо і Нова пошта поруч з ОККО')).toEqual([
+      'Сільпо',
+      'Нова пошта',
+      'ОККО',
+    ]);
+    expect(parseLandmarksPhrase('Макдональдс, ще Єва та АТБ')).toEqual([
+      'Макдональдс',
+      'Єва',
+      'АТБ',
+    ]);
+    expect(parseLandmarksPhrase('поруч Гулівер біля Палац Спорту')).toEqual([
+      'Гулівер',
+      'Палац Спорту',
+    ]);
+  });
+
+  it('обмежує кількість орієнтирів до 3 і прибирає дублікати', () => {
+    expect(parseLandmarksPhrase('Сільпо, сільпо, Фора, Єва, АТБ')).toEqual([
+      'Сільпо',
+      'Фора',
+      'Єва',
+    ]);
+  });
+});
+
+describe('геометрія та маршрути', () => {
+  it('коректно рахує відстань гаверсинуса та азимут', () => {
+    // від майдану до олімпійської ~1.9 км на південь
+    const dist = haversineMeters(50.4501, 30.5234, 50.4322, 30.5161);
+    expect(dist).toBeGreaterThan(1800);
+    expect(dist).toBeLessThan(2200);
+
+    const deg = bearingDegrees(50.4501, 30.5234, 50.4322, 30.5161);
+    expect(bearingToUkrainian(deg)).toBe('Пд');
+  });
+
+  it('формує офлайн-маршрут і українські підказки osrm', () => {
+    const offline = buildOfflineRoute(
+      { name: 'Старт', lat: 50.45, lon: 30.52 },
+      { name: 'Фініш', lat: 50.46, lon: 30.53 },
+      'driving',
+    );
+    expect(offline.isOfflineFallback).toBe(true);
+    expect(offline.geometry.coordinates).toHaveLength(2);
+    expect(offline.distanceMeters).toBeGreaterThan(1000);
+
+    const turn = formatOsrmStepInstruction(
+      {
+        name: 'вулиця Хрещатик',
+        distance: 250,
+        duration: 30,
+        maneuver: { type: 'turn', modifier: 'left', location: [30.52, 50.45] },
+      },
+      'driving',
+    );
+    expect(turn).toBe('Поверніть ліворуч на вулиця Хрещатик');
+  });
+});
+
+describe('пошук та кластеризація по реальній базі києва', () => {
+  const startBuild = performance.now();
+  const index = new PoiIndex(rawPois);
+  const buildMs = performance.now() - startBuild;
+
+  it('індексує повну базу швидко і знаходить популярні місця', () => {
+    expect(rawPois.length).toBeGreaterThan(10000);
+    expect(buildMs).toBeLessThan(2000);
+
+    const dest = index.searchDestinations('Олімпійська', 5);
+    expect(dest.length).toBeGreaterThan(0);
+    expect(dest[0].name.toLowerCase()).toContain('олімпійськ');
+  });
+
+  it('пробачає одруківки типу "сілпо" і "нова поща" та знаходить перетини в радіусі 250м', () => {
+    const t0 = performance.now();
+    const res = triangulateLandmarks(['сілпо', 'нова поща'], index, 250);
+    const searchMs = performance.now() - t0;
+
+    expect(res.missingQueries).toEqual([]);
+    expect(res.clusters.length).toBeGreaterThan(0);
+    expect(res.clusters[0].spreadMeters).toBeLessThanOrEqual(250);
+    expect(searchMs).toBeLessThan(150);
+  });
+
+  it('знаходить нечіткі одруківки поза словником синонімів через fuse.js', () => {
+    const t0 = performance.now();
+    const dest = index.searchDestinations('олімпіська', 5);
+    const searchMs = performance.now() - t0;
+
+    expect(dest.length).toBeGreaterThan(0);
+    expect(dest[0].name.toLowerCase()).toContain('олімпійськ');
+    expect(searchMs).toBeLessThan(400);
+  });
+
+  it('знаходить латинські бренди за кириличним запитом (макдональдс + єва)', () => {
+    const res = triangulateLandmarks(['макдональдс', 'єва'], index, 250);
+    expect(res.missingQueries).toEqual([]);
+    expect(res.clusters.length).toBeGreaterThan(0);
+  });
+
+  it('підтримує розширення радіуса з 250м до 500м', () => {
+    const r250 = triangulateLandmarks(['сільпо', 'окко'], index, 250);
+    const r500 = triangulateLandmarks(['сільпо', 'окко'], index, 500);
+    expect(r500.clusters.length).toBeGreaterThanOrEqual(r250.clusters.length);
+  });
+});
